@@ -5,7 +5,7 @@ enum Action: String, CaseIterable {
     case chat, lookup, web_search, open_website, open_app, quit_app, play_song, media, volume
     case weather, time, timer, reminder, list_reminders, calendar_add, calendar_today
     /// Read by rule in Control.parse; never offered to the model.
-    case type_text, press_keys, click, window, open_folder, open_file, trash_file, shortcut, brightness, wifi, alarm, list_alarms, cancel_alarm, complete_reminder, settings_page, bluetooth, night_shift, make_site, edit_site, open_site, publish_site, unpublish_site, change_time, adjust
+    case type_text, press_keys, click, window, open_folder, open_file, trash_file, shortcut, brightness, wifi, alarm, list_alarms, cancel_alarm, complete_reminder, settings_page, bluetooth, night_shift, make_site, edit_site, open_site, publish_site, unpublish_site, change_time, adjust, nepal
     case note, email, message, find_file, screenshot, dark_mode, battery, lock, sleep, restart, shutdown
 
     var help: String {
@@ -37,7 +37,7 @@ enum Action: String, CaseIterable {
         case .sleep: "put the Mac to sleep"
         case .restart: "restart the Mac"
         case .shutdown: "shut down the Mac"
-        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust: ""
+        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust, .nepal: ""
         }
     }
 }
@@ -48,7 +48,7 @@ extension Action {
     private var gate: String? {
         switch self {
         case .chat: nil
-        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust: "(?!)"
+        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust, .nepal: "(?!)"
         case .lookup: "who|who's|what|what's|when|where|which|how (many|tall|old|big|far|long|high|deep|much)|tell me about|look up|capital|define|explain"
         case .web_search: "search|google|look up|news|price|prices|score|scores|cheap|buy|latest|online|near me|tickets?|flights?"
         case .open_website: "website|web ?site|dot|go to|visit|[a-z0-9-]+\\.[a-z]{2,}|open (youtube|google|gmail|facebook|instagram|twitter|reddit|github|netflix|amazon|wikipedia|linkedin|tiktok|whatsapp web|chatgpt|claude)"
@@ -234,6 +234,8 @@ final class Brain {
         if has("lock (the |my )?(screen|mac|computer)") { return Step(action: .lock) }
         if has("(take a )?screenshot") { return Step(action: .screenshot) }
         if let s = Sites.parse(command) { return s }
+        if Nepal.matches(command) { return Step(action: .nepal) }
+        if Actions.office(command) != nil { return Step(action: .lookup, target: command) }
         if Levels.isBrightness(command) { return Step(action: .brightness, text: command) }
         if Levels.isFollowUp(command) { return Step(action: .adjust) }
         if Change.matches(command) { return Step(action: .change_time) }

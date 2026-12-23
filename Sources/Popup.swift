@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The small floating wave at the top of the screen while Jarvis is working.
+/// The small floating wave at the top of the screen from when a request has been said until its answer is finished.
 /// Clicks pass straight through it, and it never takes the keyboard.
 @MainActor
 final class Popup {
@@ -42,7 +42,7 @@ final class Popup {
         }
     }
     /// Keeps the popup out of Jarvis's own screenshots.
-    func hideNow() { hiding?.cancel(); hiding = nil; panel?.close(); panel = nil }
+    func hideNow() -> Bool { let was = panel != nil && hiding == nil; hiding?.cancel(); hiding = nil; panel?.close(); panel = nil; return was }
 }
 
 struct WaveBubble: View {

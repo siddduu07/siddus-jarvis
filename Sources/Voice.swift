@@ -68,7 +68,7 @@ final class Listener {
     var onError: (String) -> Void = { _ in }
 
     /// Names worth listening for: the wake word and the apps on this Mac.
-    static let hints: [String] = ["Jarvis", "Hey Jarvis", "open the browser", "YouTube"] + Actions.installedApps().map { $0.deletingPathExtension().lastPathComponent }.prefix(90)
+    static let hints: [String] = ["Jarvis", "Hey Jarvis", "open the browser", "YouTube"] + NepaliDate.months + ["Dashain", "Tihar", "Nepali date", "Bikram Sambat", "Kathmandu"] + Actions.installedApps().map { $0.deletingPathExtension().lastPathComponent }.prefix(75)
 
     private(set) var mode = Mode.off
     private let engine = AVAudioEngine()

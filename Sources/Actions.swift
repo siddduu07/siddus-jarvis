@@ -113,6 +113,9 @@ final class Actions {
             let ok = await Shell.run("/usr/sbin/networksetup", ["-setairportpower", device, s.target]).code == 0
             return Outcome(ok ? "Wi-Fi is \(s.target)." : "I couldn't change the Wi-Fi.")
         case .change_time: return await change(said)
+        case .nepal:
+            if let a = await Nepal.answer(said) { return Outcome(a) }
+            return await lookup(said, question: said)
         case .make_site: return await makeSite(said)
         case .edit_site: return await editSite(said)
         case .open_site:
@@ -341,8 +344,9 @@ final class Actions {
         }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         let path = FileManager.default.homeDirectoryForCurrentUser.path + "/Desktop/Jarvis \(f.string(from: Date())).png"
-        Popup.shared.hideNow()
+        let showing = Popup.shared.hideNow()
         let r = await Shell.run("/usr/sbin/screencapture", ["-x", path])
+        if showing { Popup.shared.set(true) }
         return Outcome(r.code == 0 && FileManager.default.fileExists(atPath: path) ? "Done. It's on your desktop." : "The screenshot didn't work.")
     }
 
@@ -389,6 +393,13 @@ final class Actions {
     }
 
     /// Headlines for anything current, Wikipedia for facts, or nil when neither has it.
+    /// "who is the prime minister of Nepal" gives "Prime Minister of Nepal".
+    nonisolated static func office(_ q: String) -> String? {
+        let re = try! NSRegularExpression(pattern: #"(?i)\bwho(?:'s|’s| is)\s+(?:the\s+)?(?:current\s+|present\s+)?(prime minister|president|vice president|king|queen|chancellor|mayor|home minister|finance minister|foreign minister|chief justice)\s+(?:of|in)\s+(?:the\s+)?([a-z .'-]+?)(?:\s+(?:now|right now|today|currently))?\W*$"#)
+        guard let m = re.firstMatch(in: q, range: NSRange(q.startIndex..., in: q)), let a = Range(m.range(at: 1), in: q), let b = Range(m.range(at: 2), in: q) else { return nil }
+        let place = q[b].lowercased(), full = ["us": "the United States", "usa": "the United States", "united states": "the United States", "america": "the United States", "uk": "the United Kingdom", "united kingdom": "the United Kingdom"][place]
+        return q[a].capitalized + " of " + (full ?? q[b].capitalized)
+    }
     func findAnswer(_ topic: String, question: String) async -> String? {
         func has(_ p: String) -> Bool { (topic + " " + question).range(of: "\\b(?:\(p))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
         // Live prices change all day and neither source has them, so never read out an old one.
@@ -398,6 +409,16 @@ final class Actions {
                 .split(separator: " ").joined(separator: " ")
             let titles = await headlines(q)
             return titles.isEmpty ? nil : "Here are the latest headlines\(q.isEmpty ? "" : " on \(q)"). " + titles.map { $0.last == "?" || $0.last == "!" ? $0 : $0 + "." }.joined(separator: " ")
+        }
+        // People in office change, so read the office's own page and only accept a sentence about now.
+        if let office = Self.office(question) {
+            let j = await getJSON("https://en.wikipedia.org/w/api.php", ["action": "query", "titles": office, "prop": "extracts", "explaintext": "1", "exintro": "1", "format": "json", "redirects": "1"])
+            let text = ((j?["query"] as? [String: Any])?["pages"] as? [String: [String: Any]])?.values.first?["extract"] as? String ?? ""
+            var now: [String] = []
+            text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { s, _, _, _ in
+                if let s, s.range(of: #"(?i)\b(current(ly)?|incumbent|has been (serving|the)|since|assumed office|took office|sworn in)\b"#, options: .regularExpression) != nil { now.append(s) }
+            }
+            return now.isEmpty ? nil : await brain.answer(question, from: now.joined(separator: " "))
         }
         let j = await getJSON("https://en.wikipedia.org/w/api.php", ["action": "query", "generator": "search", "gsrsearch": topic, "gsrlimit": "3",
             "prop": "extracts", "explaintext": "1", "exintro": "1", "exlimit": "3", "format": "json", "redirects": "1"])
@@ -429,6 +450,7 @@ final class Actions {
     private func weather(_ city: String) async -> Outcome {
         // With no city named, use the one from the last request, or the Mac's time zone city.
         let zoneCity = TimeZone.current.identifier.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? "London"
+        let city = city.lowercased() == "nepal" ? "Kathmandu" : city
         let name = city.isEmpty ? UserDefaults.standard.string(forKey: "city") ?? zoneCity : city
         guard let p = await place(name), let lat = p["latitude"] as? Double, let lon = p["longitude"] as? Double,
               let w = await getJSON("https://api.open-meteo.com/v1/forecast", ["latitude": "\(lat)", "longitude": "\(lon)", "timezone": "auto", "forecast_days": "1",

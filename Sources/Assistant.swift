@@ -12,6 +12,8 @@ final class Assistant: ObservableObject {
     @Published var level: Float = 0
     @Published var problem: String?
     @Published var micOn = false
+    /// From the end of a request until its answer has been spoken in full. Shows the popup.
+    @Published private(set) var working = false
     @Published private(set) var pending: (() async -> String)?
 
     private var expecting: ((String) async -> Outcome?)?
@@ -32,14 +34,15 @@ final class Assistant: ObservableObject {
         actions.alarms.load()
         listener.onWake = { [weak self] in self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
         listener.onCalled = { [weak self] in self?.answerCall() }
-        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.brain.prepare($0) } }
+        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; self.brain.prepare($0) } }
         listener.onPartial = { [weak self] in self?.hearing = $0 }
         listener.onCommand = { [weak self] in self?.heard($0, $1) }
         listener.onTimeout = { [weak self] in
+            self?.working = false
             if let self, self.setupStep != nil { self.askSetup(); return }
             self?.pending = nil; self?.expecting = nil; NSSound(named: "Bottle")?.play(); self?.rest() }
         listener.onLevel = { [weak self] in if let self, self.state == .listening || self.level != 0 { self.level = self.state == .listening ? $0 : 0 } }
-        listener.onError = { [weak self] in self?.problem = $0; self?.micOn = false; self?.state = .off }
+        listener.onError = { [weak self] in self?.problem = $0; self?.working = false; self?.micOn = false; self?.state = .off }
         problem = Brain.problem
         voiceSet = VoicePrint.shared.enrolled
         Task.detached { _ = VoicePrint.shared.embed((0..<16000).map { sin(Float($0) * 0.1) * 0.1 }) }   // Load the voice model now, not on the first command.
@@ -55,7 +58,7 @@ final class Assistant: ObservableObject {
     }
 
     func toggleMic() {
-        if micOn { micOn = false; talking = false; listener.pause(releaseMic: true); hearing = ""; if state != .thinking, state != .speaking { state = .off } }
+        if micOn { if state == .listening { working = false }; micOn = false; talking = false; listener.pause(releaseMic: true); hearing = ""; if state != .thinking, state != .speaking { state = .off } }
         else { turnMicOn() }
     }
     private func turnMicOn() {
@@ -78,7 +81,7 @@ final class Assistant: ObservableObject {
     func tapOrb() {
         switch state {
         case .speaking: speaker.stop()
-        case .waiting, .listening: talking = true; state = .listening; hearing = ""; listener.capture(patience: Self.patience)
+        case .waiting, .listening: working = false; talking = true; state = .listening; hearing = ""; listener.capture(patience: Self.patience)
         case .off: toggleMic()
         case .thinking: break
         }
@@ -123,6 +126,7 @@ final class Assistant: ObservableObject {
         let anyone = !onlyMyVoice || !voiceSet || actions.alarms.ringing != nil && Self.stopsAlarm(text)   // Anyone may stop an alarm.
         if anyone || VoicePrint.shared.isOwner(sound) == true { strangers = 0; notice = ""; submit(text); return }
         strangers += 1
+        working = false
         notice = "I ignored that: it didn't sound like you."
         // Keep the conversation open for the owner, but don't let a TV hold it open for ever.
         if talking, strangers < 3 || pending != nil && strangers < 5 { state = .listening; hearing = ""; listener.capture(patience: Self.patience) }
@@ -131,6 +135,7 @@ final class Assistant: ObservableObject {
 
     private func rest() {
         talking = false
+        working = false
         // Keep listening for "stop" while an alarm rings.
         if micOn, actions.alarms.ringing != nil { hearing = ""; state = .listening; listener.capture(patience: Self.patience); return }
         hearing = ""
@@ -139,12 +144,13 @@ final class Assistant: ObservableObject {
 
     func submit(_ raw: String) {
         let text = (WakeWord.leading(in: raw).flatMap { $0.isEmpty ? nil : $0 } ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, state != .thinking else { return }
+        guard !text.isEmpty, state != .thinking else { if state != .thinking { working = false }; return }
         speaker.stop()
         listener.pause()
         hearing = ""
         lines.append(Line(mine: true, text: text))
         state = .thinking
+        working = true
         Task { let (r, ask) = await handle(text); reply(r, listenAfter: ask) }
     }
 
@@ -218,6 +224,7 @@ final class Assistant: ObservableObject {
         listener.pause()   // So Jarvis never hears itself.
         state = .speaking
         speaker.say(text) { [weak self] in
+            self?.working = false
             guard let self, self.state == .speaking else { return }
             if listenAfter || self.talking, self.micOn { self.state = .listening; self.listener.capture(patience: Self.patience) } else { self.rest() }
         }

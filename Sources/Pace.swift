@@ -12,6 +12,7 @@ enum Pace {
         if action == .adjust, has(#"\d\W*$"#) { return 1.4 }   // "Change it to 8"... "30".
         switch action {
         case .time, .volume, .media, .brightness, .adjust, .lock, .screenshot, .press_keys, .window, .battery, .bluetooth, .night_shift, .wifi, .list_alarms, .list_reminders, .open_site, .publish_site, .unpublish_site, .sleep, .restart, .shutdown: return 0.7
+        case .nepal: return has(#"\d\W*$"#) ? 1.6 : 1.0
         case .open_app, .open_website, .settings_page, .weather, .open_folder, .edit_site, .cancel_alarm: return 1.0
         case .alarm, .change_time, .play_song, .complete_reminder, .click: return 1.4
         case .make_site: return 2.4   // Usually a long description.
