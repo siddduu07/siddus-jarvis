@@ -1,6 +1,6 @@
 # Siddu's Jarvis
 
-A voice assistant for the Mac, made by Siddhant Panthi. Say "Jarvis" once, then just keep talking.
+A voice assistant for the Mac, made by Siddhant Panthi. Say "Jarvis" once (it answers "Yes, my lord"), then just keep talking.
 
 It is free and needs no account or API key. Speech recognition and the AI model run on the Mac itself. Weather, fact lookups and web searches go online.
 
@@ -11,13 +11,18 @@ It is free and needs no account or API key. Speech recognition and the AI model 
 - **Files:** "Open downloads", "Find my resume", "Open the file budget", "Delete the file old notes"
 - **Planning:** "Remind me to call mum tomorrow at 5 pm", "Set a timer for ten minutes", "What's on my calendar?"
 - **Alarms:** "Set an alarm for 7 am", "Wake me up every weekday at 6", "Snooze", "Cancel my alarm"
+- **Changing your mind:** "Change it to 8", "Make it half an hour later", "Change the time", for alarms, timers, reminders and events you just added
 - **Tasks and notes:** "Add milk to my to-do list", "Mark buy milk as done", "Remind me to drink water every day at 9 am", "Take a note"
 - **People:** "Message Sam saying I'm running late", "Write an email to Priya"
+- **Web searches:** "Search for the tallest building in the world" opens the results and reads out a short answer. "Latest news about Nepal" reads headlines
 - **Questions:** "Who was Marie Curie?", "What time is it in Tokyo?", "What's 15 percent of 240?"
-- **Mac settings:** volume, brightness, Wi-Fi, Bluetooth, Night Shift, dark mode, "Open display settings", screenshots, lock, sleep, restart
+- **Mac settings:** volume, brightness, Wi-Fi, Bluetooth, Night Shift, dark mode, "Open display settings", screenshots, lock, sleep, restart. Follow up with "lower it more", "again" or "a bit higher"
+- **Websites:** "Make a website for my cafe called Blue Cup", "Make it green", "Add a section about our coffee", "Push it to my GitHub"
 - **Anything else:** make a Shortcut in Apple's Shortcuts app and say "Run my shortcut" and its name
 
 Say "that's all" to end a conversation. It also ends after 20 quiet seconds.
+
+A small floating wave shows at the top of the screen while Jarvis is working.
 
 ## Only your voice
 
@@ -27,6 +32,19 @@ Click **Set up "only my voice"** in the window and read five short lines aloud. 
 - Only a list of numbers describing your voice is saved, on your Mac. Recordings are not kept.
 - It is a filter, not a lock. In tests with eight computer-made voices, the owner was accepted on all 48 full sentences, and other voices got through about 1 time in 10, all of them similar-sounding. A recording of you may also work.
 - Anyone can say "stop" to a ringing alarm, and typed commands always work.
+
+## Websites
+
+Jarvis makes simple one-page websites and saves them in `~/Sites/Jarvis`. The on-device AI writes the words and the design comes from templates in `Sources/Sites.swift`. Check the words before publishing: the AI can still get things wrong. Made-up contact details, prices and sign-ups are filtered out.
+
+To publish, connect one GitHub repository, used only for these websites:
+
+1. Create a public repository, for example `jarvis-websites`.
+2. Run `~/Applications/"Siddu's Jarvis.app"/Contents/MacOS/Jarvis --connect yourname/jarvis-websites`. It makes a key on your Mac and prints the public half.
+3. In the repository, open **Settings > Deploy keys**, add that line and tick **Allow write access**. The key works for this one repository only.
+4. After the first website is published, open **Settings > Pages** and choose the `main` branch.
+
+Jarvis always asks before publishing or taking a website down.
 
 ## Requirements
 
