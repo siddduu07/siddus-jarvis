@@ -153,16 +153,17 @@ extension Actions {
         }
         schedule(r, at: when, repeats: repeats)
         do { try events.save(r, commit: true) } catch { return Outcome("I couldn't change that reminder.") }
-        recent = .reminder(r.calendarItemIdentifier)
+        recent = .reminder(r.calendarItemIdentifier); undo = .reminder(id: r.calendarItemIdentifier, title: r.title ?? "", new: false, due: old, done: false)
         return Outcome("Changed. I'll remind you \(Alarm(date: when, repeats: repeats).spoken): \(r.title ?? "").")
     }
 
     private func changeEvent(_ e: EKEvent, _ said: String) -> Outcome {
         guard let start = Change.newDate(said, from: e.startDate) else { return askTime("What time should I move \(e.title ?? "it") to?") { [self] in changeEvent(e, $0) } }
+        let was = e.startDate!
         let length = e.endDate.timeIntervalSince(e.startDate)
         e.startDate = start; e.endDate = start.addingTimeInterval(length)
         do { try events.save(e, span: .thisEvent) } catch { return Outcome("I couldn't move that event.") }
-        recent = e.eventIdentifier.map { .event($0) }
+        recent = e.eventIdentifier.map { .event($0) }; if let id = e.eventIdentifier { undo = .event(id: id, title: e.title ?? "", new: false, start: was) }
         return Outcome("Changed. \(e.title ?? "It") is now \(When.spoken(start)).")
     }
 

@@ -55,6 +55,7 @@ struct MenuItems: View {
         Button("Show window") { openWindow(id: "main"); NSApp.activate() }
         Button(jarvis.micOn ? "Turn microphone off" : "Turn microphone on") { jarvis.toggleMic() }
         Toggle("Always on", isOn: Binding(get: { alwaysOn }, set: { try? AlwaysOn.set($0); alwaysOn = AlwaysOn.isOn }))
+        if jarvis.missed != nil { Button("That was me: do what I just said") { jarvis.thatWasMe() } }
         Menu("My voice") {
             Toggle("Only listen to my voice", isOn: $jarvis.onlyMyVoice).disabled(!jarvis.voiceSet)
             Button(jarvis.voiceSet ? "Set up my voice again" : "Set up my voice") { openWindow(id: "main"); NSApp.activate(); jarvis.startVoiceSetup() }
@@ -99,6 +100,7 @@ struct ContentView: View {
             } else if !jarvis.voiceSet {
                 Button("Set up “only my voice”") { jarvis.startVoiceSetup() }.buttonStyle(.bordered)
             }
+            if jarvis.missed != nil { Button("That was me") { jarvis.thatWasMe() }.buttonStyle(.borderedProminent) }
             if !jarvis.notice.isEmpty { Text(jarvis.notice).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 24) }
             if let p = jarvis.problem {
                 Text(p).font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center).padding(.horizontal, 24).textSelection(.enabled)

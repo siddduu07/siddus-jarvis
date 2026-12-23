@@ -19,13 +19,17 @@ struct Outcome {
 final class Actions {
     let brain: Brain
     let alarms = Alarms()
+    let builder = Builder()
+    let history = History()
+    var undo: Deed.Undo?   // Set by an action that knows how to take itself back.
     let events = EKEventStore()
     var recent: Change.Item?
     var level: Levels.Kind?
     var levelWay = 0
     init(brain: Brain) { self.brain = brain }
 
-    func run(_ s: Step, said: String) async -> Outcome {
+    /// Use run, in History.swift, which also remembers what was done.
+    func perform(_ s: Step, said: String) async -> Outcome {
         let arg = s.target.isEmpty ? s.text : s.target
         if ![.brightness, .volume, .adjust].contains(s.action) { level = nil }   // "It" now means something else.
         switch s.action {
@@ -113,10 +117,11 @@ final class Actions {
             let ok = await Shell.run("/usr/sbin/networksetup", ["-setairportpower", device, s.target]).code == 0
             return Outcome(ok ? "Wi-Fi is \(s.target)." : "I couldn't change the Wi-Fi.")
         case .change_time: return await change(said)
+        case .history: return await recall(said)
         case .nepal:
             if let a = await Nepal.answer(said) { return Outcome(a) }
             return await lookup(said, question: said)
-        case .make_site: return await makeSite(said)
+        case .make_site: return builder.start(said)
         case .edit_site: return await editSite(said)
         case .open_site:
             guard let s = Sites.current(said) else { return Outcome("I haven't made a website yet.") }
@@ -134,25 +139,11 @@ final class Actions {
 
     // MARK: Websites
 
-    private func makeSite(_ said: String) async -> Outcome {
-        do {
-            let s = try await Sites.write(said)
-            try Sites.save(s)
-            NSWorkspace.shared.open(Sites.page(s.slug))
-            let done = "\(s.name) is ready, and open in your browser. I wrote the words myself, so check them first."
-            guard GitHub.connected else { return Outcome(done) }
-            return Outcome(done + " Shall I put it on your GitHub, where anyone can see it?") { await GitHub.publish(s) }
-        } catch LanguageModelSession.GenerationError.guardrailViolation { return Outcome("I'm afraid I can't write that one.") }
-        catch { return Outcome(Brain.problem ?? "I couldn't finish that website. Try describing it in fewer words.") }
-    }
     private func editSite(_ said: String) async -> Outcome {
-        guard var s = Sites.current(said) else { return Outcome("I haven't made a website yet.") }
-        do {
-            guard let done = try await Sites.edit(&s, said) else { return Outcome("I can change its name, headline, colour or style, and add or remove sections.") }
-            try Sites.save(s)
-            NSWorkspace.shared.open(Sites.page(s.slug))
-            return Outcome(done)
-        } catch { return Outcome("I couldn't make that change.") }
+        guard let s = Sites.current(said) else { return Outcome("I haven't made a website yet. Say make a website, and we'll build one together.") }
+        builder.resume(s)
+        if let done = await builder.hear(said), said.range(of: #"^\W*(?:(?:please|can you|could you) )*(?:change|edit|open) (?:my|the|this) (?:\S+ ){0,3}?(?:web ?site|site|web ?page|page)\W*$"#, options: [.regularExpression, .caseInsensitive]) == nil { return done }
+        return Outcome("\(s.name) is on your screen. What would you like to change?")
     }
     private func publishSite(_ said: String) -> Outcome {
         guard let s = Sites.current(said) else { return Outcome("I haven't made a website yet. Tell me what it should be about.") }
@@ -262,7 +253,7 @@ final class Actions {
             return Outcome(hits.isEmpty ? "I couldn't find a file called \(words)." : "I found \(hits.count) files like that, such as \(hits.prefix(3).map(\.lastPathComponent).joined(separator: ", ")). Say the exact name.")
         }
         return Outcome("Move \(file.lastPathComponent), from \(file.deletingLastPathComponent().lastPathComponent), to the Trash?") {
-            do { try FileManager.default.trashItem(at: file, resultingItemURL: nil); return "It's in the Trash, so you can still get it back." }
+            do { var to: NSURL?; try FileManager.default.trashItem(at: file, resultingItemURL: &to); if let p = to?.path { self.undo = .file(from: file.path, trash: p) }; return "It's in the Trash, so you can still get it back." }
             catch { return "I couldn't move that file." }
         }
     }
@@ -528,8 +519,10 @@ final class Actions {
         let hits = exact.isEmpty ? open.filter { plain($0.title ?? "").contains(plain(name)) } : exact
         guard let r = hits.first else { return Outcome("I can't find a reminder called \(name).") }
         if exact.isEmpty, hits.count > 1 { return Outcome("Which one: \(hits.prefix(4).compactMap(\.title).joined(separator: ", "))?") }
+        let due = r.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
         r.isCompleted = true
         do { try events.save(r, commit: true) } catch { return Outcome("I couldn't update that reminder.") }
+        undo = .reminder(id: r.calendarItemIdentifier, title: r.title ?? name, new: false, due: due, done: false)
         return Outcome("Done: \(r.title ?? name) is ticked off.")
     }
 
@@ -542,7 +535,7 @@ final class Actions {
         let when = When.date(in: said, daytime: true)
         if let when { schedule(r, at: when, repeats: When.repeats(in: said)) }
         do { try events.save(r, commit: true) } catch { return Outcome("I couldn't save that reminder.") }
-        recent = .reminder(r.calendarItemIdentifier)
+        recent = .reminder(r.calendarItemIdentifier); undo = .reminder(id: r.calendarItemIdentifier, title: r.title ?? title, new: true, due: nil, done: false)
         return Outcome(when.map { "I'll remind you \(Alarm(date: $0, repeats: When.repeats(in: said)).spoken): \(title)." } ?? "Added to your reminders: \(title).")
     }
 
@@ -562,7 +555,7 @@ final class Actions {
         e.startDate = start; e.endDate = start.addingTimeInterval(3600)
         e.calendar = events.defaultCalendarForNewEvents
         do { try events.save(e, span: .thisEvent) } catch { return Outcome("I couldn't save that event.") }
-        recent = e.eventIdentifier.map { .event($0) }
+        recent = e.eventIdentifier.map { .event($0) }; if let id = e.eventIdentifier { undo = .event(id: id, title: e.title ?? "", new: true, start: start) }
         return Outcome("Added \(e.title!), \(When.spoken(start)), for one hour.")
     }
 

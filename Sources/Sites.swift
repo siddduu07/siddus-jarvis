@@ -15,8 +15,12 @@ struct Site: Codable {
     var dark: Bool
     var sections: [Section]
     var contact: [String] = []   // Only details the user said.
+    // Added later, so older sites may not have them.
+    var hero: String?      // How the top is arranged: split, center or big.
+    var size: Double?      // Of the lettering, 1 being normal.
+    var corners: Int?
 
-    static let colors = ["red": 4, "orange": 24, "yellow": 44, "gold": 42, "green": 150, "teal": 178, "blue": 217, "navy": 225, "purple": 268, "violet": 262, "pink": 334, "brown": 20]
+    static let colors = ["red": 4, "orange": 24, "yellow": 44, "gold": 42, "green": 150, "teal": 178, "blue": 217, "navy": 225, "purple": 268, "violet": 262, "pink": 334, "brown": 20, "black": 0, "white": 0, "grey": 0, "gray": 0]
     static let styles = ["elegant", "bold", "playful", "simple", "technical"]
 }
 
@@ -75,80 +79,37 @@ enum Sites {
 
     // MARK: Writing
 
-    private static func object(_ name: String, _ p: [(String, String, DynamicGenerationSchema)]) -> DynamicGenerationSchema {
+    static func object(_ name: String, _ p: [(String, String, DynamicGenerationSchema)]) -> DynamicGenerationSchema {
         DynamicGenerationSchema(name: name, properties: p.map { .init(name: $0.0, description: $0.1, schema: $0.2) })
     }
-    private static let string = DynamicGenerationSchema(type: String.self)
-    private static func sectionSchema() -> DynamicGenerationSchema {
+    static let string = DynamicGenerationSchema(type: String.self)
+    static func sectionSchema(_ count: ClosedRange<Int> = 2...4) -> DynamicGenerationSchema {
         let item = object("Item", [("title", "two to five words", string), ("text", "one or two sentences", string)])
         return object("Section", [
             ("title", "two to five words", string), ("intro", "one sentence", string),
-            ("layout", "cards for things on offer, steps for a process, questions for questions and answers", DynamicGenerationSchema(name: "Layout", anyOf: ["cards", "steps", "questions"])),
-            ("items", "", DynamicGenerationSchema(arrayOf: item, minimumElements: 3, maximumElements: 4)),
+            ("items", "", DynamicGenerationSchema(arrayOf: item, minimumElements: count.lowerBound, maximumElements: count.upperBound)),
         ])
     }
-    private static let rules = """
+    static let rules = """
     You write the words for small websites. Write warm, specific, natural copy that speaks to the visitor. \
     Plain text only: no markdown, code, links or emoji. Never invent facts the owner didn't give: no prices, dates, awards, numbers, \
     addresses, phone numbers, opening hours, customer names, reviews, branches or past work. \
-    No contact details, newsletters, sign-ups or social media. If you don't know something, describe it in general terms.
+    No contact details, newsletters, sign-ups or social media. Don't claim staff, experience, awards, guarantees, services or \
+    environmental promises the owner didn't mention. Keep every sentence short and concrete. Never repeat the owner's instructions about the design.
     """
-    private static func section(_ c: GeneratedContent) throws -> Site.Section {
-        Site.Section(title: tidy(try c.value(String.self, forProperty: "title")), intro: tidy(try c.value(String.self, forProperty: "intro")),
-                     layout: try c.value(String.self, forProperty: "layout"),
-                     items: try c.value([GeneratedContent].self, forProperty: "items").map {
-                         Site.Item(title: tidy(try $0.value(String.self, forProperty: "title")), text: tidy(try $0.value(String.self, forProperty: "text"))) })
-    }
     /// The model still makes up contact details and sign-ups sometimes, so anything like that is taken out here.
     static func invented(_ i: Site.Item, said: String) -> Bool {
-        let t = i.title + " " + i.text
-        if t.range(of: #"@|\[|https?:|www\.|\d[\d ()-]{5,}\d|[$€£₹]\s?\d|\b\d+ ?(?:%|percent|years|customers|clients|awards)|\b(newsletter|subscribe|sign up|social media|follow (us|me)|phone number|e-?mail address|contact (us|me)|call (us|me)|visit our website|testimonials?|our (locations|branches)|award)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return true }
-        return i.title.range(of: #"^(e-?mail|phone|address|contact.*|get in touch|opening hours|prices?|pricing)$"#, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-    static func honest(_ sections: [Site.Section], said: String) -> [Site.Section] {
-        sections.compactMap { x in
-            var x = x
-            if x.title.range(of: #"\b(contact|get in touch|testimonials?|reviews|follow|newsletter|pricing|prices)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
-            x.items.removeAll { invented($0, said: said) }
-            if invented(Site.Item(title: "", text: x.intro), said: said) { x.intro = "" }
-            return x.items.count < 2 ? nil : x
+        let t = i.title + " " + i.text, known = said.lowercased()
+        let re = try! NSRegularExpression(pattern: #"@|\[|https?:|www\.|\d[\d ()-]{5,}\d|[$€£₹]\s?\d+|\b\d+ ?(?:%|percent|years|customers|clients|awards|am|pm|rupees)\b|\b\d{1,2}:\d\d\b|\b(newsletter|subscribe|sign up|social media|follow (us|me)|phone number|e-?mail address|contact (us|me)|call (us|me)|visit our website|testimonials?|our (locations|branches)|award)\b"#, options: .caseInsensitive)
+        for m in re.matches(in: t, range: NSRange(t.startIndex..., in: t)) {
+            let x = t[Range(m.range, in: t)!].lowercased(), digits = x.filter(\.isNumber)
+            if !(digits.isEmpty ? known.contains(x) : known.range(of: "(?<!\\d)\(digits)(?!\\d)", options: .regularExpression) != nil) { return true }
         }
+        guard i.title.range(of: #"^(e-?mail|phone|address|contact.*|get in touch|opening hours|prices?|pricing)$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        return !known.contains(i.title.lowercased())
     }
-    /// "a dark website about trekking" -> the look is handled separately, so it doesn't end up in the text.
-    static func brief(_ said: String) -> String {
-        said.replacingOccurrences(of: "(?i)\\b(?:dark|light|\(tint)|playful|elegant|bold|simple|minimal|modern|clean|fancy)(?: and (?:dark|light|\(tint)|playful|elegant|bold|simple|minimal|modern|clean|fancy))? (?=(?:\\S+ )?\(thing)\\b)", with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)[,.]? *(?:with )?(?:my |the )?(?:e-?mail|phone|number|contact)[^,.]*(?:is|:)? \S*[@\d]\S*[\d ()-]*"#, with: "", options: .regularExpression)
-    }
-    private static func tidy(_ s: String) -> String {
+    static func tidy(_ s: String) -> String {
         s.replacingOccurrences(of: #"[*_#`]+"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func write(_ said: String) async throws -> Site {
-        let root = object("Site", [
-            ("name", "the site's name, one to four words", string),
-            ("headline", "a short, memorable line, under nine words", string),
-            ("intro", "two sentences that say what this is and who it is for", string),
-            ("style", "the look that suits it", DynamicGenerationSchema(name: "Style", anyOf: Site.styles)),
-            ("color", "main colour that suits it", DynamicGenerationSchema(name: "Color", anyOf: Site.colors.keys.sorted())),
-            ("sections", "different topics, no contact section", DynamicGenerationSchema(arrayOf: sectionSchema(), minimumElements: 3, maximumElements: 3)),
-        ])
-        let c = try await LanguageModelSession(instructions: rules).respond(to: "Write the website this person asked for: \(brief(said).prefix(600))",
-                                                                            schema: GenerationSchema(root: root, dependencies: [])).content
-        let lower = said.lowercased()
-        var name = tidy(try c.value(String.self, forProperty: "name"))
-        if let n = spokenName(said) { name = n }
-        if name.isEmpty { name = "My Website" }
-        var s = Site(slug: "", name: name, headline: tidy(try c.value(String.self, forProperty: "headline")), intro: tidy(try c.value(String.self, forProperty: "intro")),
-                     style: try c.value(String.self, forProperty: "style"), color: try c.value(String.self, forProperty: "color"), dark: false,
-                     sections: try c.value([GeneratedContent].self, forProperty: "sections").map(section))
-        s.sections = honest(s.sections, said: said)
-        if invented(Site.Item(title: "", text: s.intro), said: said) { s.intro = "" }
-        if invented(Site.Item(title: "", text: s.headline), said: said) || s.headline.isEmpty { s.headline = name }
-        if s.sections.isEmpty { throw CocoaError(.featureUnsupported) }
-        applyLook(lower, to: &s)
-        s.contact = contacts(said)
-        s.slug = freeSlug(name)
-        return s
     }
 
     /// "called Blue Cup" beats whatever the model came up with.
@@ -182,29 +143,6 @@ enum Sites {
         return changed
     }
 
-    /// Changes one site as asked. Returns what was done, or nil when the change isn't understood.
-    static func edit(_ s: inout Site, _ said: String) async throws -> String? {
-        if let m = match(said, "(?:change|set|make) (?:the |my |its )?(?:web ?site(?:'s)? |site(?:'s)? |page(?:'s)? )?(title|name|headline)(?: (?:of|on) (?:the |my )?\(thing))? (?:to |into )?(.+)") {
-            let t = m[2].trimmingCharacters(in: .whitespaces)
-            if m[1].lowercased() == "headline" { s.headline = t } else { s.name = t }
-            return "It now says \(t)."
-        }
-        if let m = match(said, "(?:remove|delete) (?:the |my )?(.+?) section\\b.*") {
-            guard let i = s.sections.firstIndex(where: { $0.title.localizedCaseInsensitiveContains(m[1]) }) else { return "I can't find a section called \(m[1]). There's " + s.sections.map(\.title).joined(separator: ", ") + "." }
-            let t = s.sections.remove(at: i).title
-            return "I removed \(t)."
-        }
-        if match(said, "add .*\\bsection\\b.*") != nil {
-            guard s.sections.count < 8 else { return "That site already has eight sections. Remove one first." }
-            let c = try await LanguageModelSession(instructions: rules).respond(to: "The website is \(s.name): \(s.intro)\nIt already has: \(s.sections.map(\.title).joined(separator: ", ")).\nWrite the one new section asked for: \(said.prefix(400))",
-                                                                                schema: GenerationSchema(root: sectionSchema(), dependencies: [])).content
-            guard let n = honest([try section(c)], said: said).first else { return "I couldn't write that section without making things up. Tell me more about what it should say." }
-            s.sections.append(n)
-            return "I added a section called \(n.title)."
-        }
-        return applyLook(said, to: &s) ? "Done." : nil
-    }
-
     // MARK: Design
 
     static func escape(_ s: String) -> String {
@@ -212,29 +150,34 @@ enum Sites {
     }
 
     static func html(_ s: Site) -> String {
-        let hue = Site.colors[s.color] ?? 217
+        let hue = Site.colors[s.color] ?? 217, plain = ["black", "white", "grey", "gray"].contains(s.color)
         let e = escape
-        let sat = s.color == "brown" ? 38 : s.color == "navy" ? 60 : 68
+        let sat = plain ? 0 : s.color == "brown" ? 38 : s.color == "navy" ? 60 : 68
         // Colours are chosen so text stays readable on every background.
         let c = s.dark
             ? "--bg:hsl(\(hue) 22% 8%);--panel:hsl(\(hue) 20% 13%);--ink:hsl(\(hue) 20% 95%);--soft:hsl(\(hue) 12% 74%);--line:hsl(\(hue) 18% 24%);--main:hsl(\(hue) \(sat)% 70%);--on:hsl(\(hue) 40% 8%);--wash:hsl(\(hue) 40% 15%)"
-            : "--bg:hsl(\(hue) 30% 98%);--panel:#fff;--ink:hsl(\(hue) 30% 12%);--soft:hsl(\(hue) 12% 36%);--line:hsl(\(hue) 24% 87%);--main:hsl(\(hue) \(sat)% 30%);--on:#fff;--wash:hsl(\(hue) 55% 93%)"
-        let look: (head: String, body: String, radius: Int, weight: Int, track: String) = switch s.style {
+            : "--bg:hsl(\(hue) 30% 98%);--panel:#fff;--ink:hsl(\(hue) 30% 12%);--soft:hsl(\(hue) 12% 36%);--line:hsl(\(hue) 24% 87%);--main:hsl(\(hue) \(sat)% 30%);--on:#fff;--wash:hsl(\(hue) \(["playful", "bold"].contains(s.style) ? "95% 82%" : "55% 93%"))"
+        let tones = plain ? c.replacingOccurrences(of: #"hsl\(0 \d+%"#, with: "hsl(0 0%", options: .regularExpression) : c
+        var look: (head: String, body: String, radius: Int, weight: Int, track: String) = switch s.style {
         case "elegant": ("'Iowan Old Style','Palatino Linotype',Georgia,serif", "Seravek,'Gill Sans Nova',Calibri,system-ui,sans-serif", 2, 500, "-.015em")
         case "bold": ("'Avenir Next Condensed','Arial Narrow',Impact,sans-serif", "'Avenir Next',Avenir,system-ui,sans-serif", 0, 800, "-.01em")
         case "playful": ("ui-rounded,'Hiragino Maru Gothic ProN',Quicksand,system-ui,sans-serif", "ui-rounded,Quicksand,system-ui,sans-serif", 26, 800, "-.02em")
         case "technical": ("ui-monospace,'SF Mono',Menlo,Consolas,monospace", "system-ui,sans-serif", 6, 600, "-.04em")
         default: ("'Helvetica Neue',Helvetica,Arial,sans-serif", "'Helvetica Neue',Helvetica,Arial,sans-serif", 8, 700, "-.035em")
         }
+        if let r = s.corners { look.radius = r }
+        let size = s.size ?? 1, hero = s.hero ?? "split"
         let ids = s.sections.indices.map { "part-\($0 + 1)" }
         let nav = zip(ids, s.sections).prefix(5).map { "<a href=\"#\($0)\">\(e($1.title))</a>" }.joined()
         let body = zip(ids, s.sections).map { id, x in
             let items: String
-            switch x.layout {
+            if x.items.isEmpty { items = "" } else { switch x.layout {
             case "steps": items = "<ol class=\"steps\">" + x.items.map { "<li><h3>\(e($0.title))</h3><p>\(e($0.text))</p></li>" }.joined() + "</ol>"
+            case "story": items = "<div class=\"story\">" + x.items.map { "<p>\(e($0.text))</p>" }.joined() + "</div>"
+            case "list": items = "<ul class=\"list\">" + x.items.map { "<li><h3>\(e($0.title))</h3><p>\(e($0.text))</p></li>" }.joined() + "</ul>"
             case "questions": items = "<div class=\"questions\">" + x.items.map { "<details><summary>\(e($0.title))</summary><p>\(e($0.text))</p></details>" }.joined() + "</div>"
             default: items = "<div class=\"cards\">" + x.items.map { "<article><h3>\(e($0.title))</h3><p>\(e($0.text))</p></article>" }.joined() + "</div>"
-            }
+            } }
             return "<section id=\"\(id)\"><div class=\"wrap\"><header><h2>\(e(x.title))</h2>\(x.intro.isEmpty ? "" : "<p>\(e(x.intro))</p>")</header>\(items)</div></section>"
         }.joined(separator: "\n")
         let contact = s.contact.isEmpty ? "" : "<section id=\"contact\"><div class=\"wrap\"><header><h2>Get in touch</h2></header><p class=\"contact\">" +
@@ -258,10 +201,10 @@ enum Sites {
         <title>\(e(s.name))</title>
         <meta name="description" content="\(e(s.intro))">
         <style>
-        :root{\(c);color-scheme:\(s.dark ? "dark" : "light")}
+        :root{\(tones);color-scheme:\(s.dark ? "dark" : "light")}
         *{box-sizing:border-box}
         html{scroll-behavior:smooth;scroll-padding-top:5rem}
-        body{margin:0;background:var(--bg);color:var(--ink);font:1.0625rem/1.65 \(look.body);overflow-wrap:break-word}
+        body{margin:0;background:var(--bg);color:var(--ink);font:\(String(format: "%.3f", 1.0625 * (1 + (size - 1) * 0.5)))rem/1.65 \(look.body);overflow-wrap:break-word}
         h1,h2,h3,.brand{font-family:\(look.head);font-weight:\(look.weight);letter-spacing:\(look.track);line-height:1.12;text-wrap:balance;margin:0}
         .wrap{width:min(100% - 2.5rem,68rem);margin-inline:auto}
         a{color:var(--main)}
@@ -274,11 +217,17 @@ enum Sites {
         nav a:hover{color:var(--main)}
         .hero{background:var(--wash);overflow:hidden}
         .hero .wrap{display:grid;grid-template-columns:1.25fr 1fr;gap:3rem;align-items:center;padding-block:clamp(3.5rem,9vw,7rem)}
-        h1{font-size:clamp(2.5rem,6.4vw,4.6rem)}
+        h1{font-size:calc(\(String(format: "%.2f", size * (hero == "big" ? 1.35 : 1)))*clamp(2.3rem,6.2vw,4.6rem))}
+        .center .wrap,.big .wrap{grid-template-columns:1fr}.center .art,.big .art{display:none}
+        .hero.center{text-align:center}.hero.center p{margin-inline:auto}
         .hero p{font-size:1.2rem;color:var(--soft);max-width:36rem;margin:1.4rem 0 2rem}
         .button{display:inline-block;background:var(--main);color:var(--on);text-decoration:none;font-weight:600;padding:.85rem 1.6rem;border-radius:\(look.radius)px}
         .button:hover{filter:brightness(1.12)}
         .art{width:100%;height:auto;fill:none;stroke:var(--main);stroke-width:2.2;opacity:.75}
+        h1,h2{color:var(--main)}.hero p{color:var(--ink)}
+        section:nth-of-type(even){background:var(--wash)}
+        .story{columns:22rem 2;column-gap:3.5rem;font-size:1.15rem}.story p{margin:0 0 1.3rem;break-inside:avoid}.story p:first-child{font-size:1.35rem;line-height:1.45}
+        .list{list-style:none;margin:0;padding:0;max-width:52rem}.list li{display:grid;grid-template-columns:minmax(8rem,15rem) 1fr;gap:.3rem 2rem;padding-block:1.1rem;border-top:1px solid var(--line)}
         section{padding-block:clamp(3.2rem,8vw,6rem);border-bottom:1px solid var(--line)}
         section header{max-width:42rem;margin-bottom:2.4rem}
         h2{font-size:clamp(1.8rem,4vw,2.7rem)}
@@ -297,14 +246,14 @@ enum Sites {
         details p{margin-top:.7rem}
         .contact{font-size:1.3rem;margin:0}
         footer{padding-block:2.2rem;color:var(--soft);font-size:.95rem}
-        @media(max-width:46rem){.hero .wrap{grid-template-columns:1fr}.art{display:none}.top{position:static}}
+        @media(max-width:46rem){.hero .wrap{grid-template-columns:1fr}.art{display:none}.top{position:static}.list li{grid-template-columns:1fr}}
         @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
         </style>
         </head>
         <body>
         <div class="top"><div class="wrap"><a class="brand" href="#top">\(e(s.name))</a><nav>\(nav)</nav></div></div>
         <main id="top">
-        <div class="hero"><div class="wrap"><div><h1>\(e(s.headline))</h1><p>\(e(s.intro))</p><a class="button" href="#\(s.contact.isEmpty ? ids.first ?? "top" : "contact")">\(s.contact.isEmpty ? "See more" : "Get in touch")</a></div><svg class="art" viewBox="0 0 600 440" aria-hidden="true">\(art)</svg></div></div>
+        <div class="hero \(hero)"><div class="wrap"><div><h1>\(e(s.headline))</h1><p>\(e(s.intro))</p>\(ids.isEmpty && s.contact.isEmpty ? "" : "<a class=\"button\" href=\"#\(s.contact.isEmpty ? ids[0] : "contact")\">\(s.contact.isEmpty ? "See more" : "Get in touch")</a>")</div><svg class="art" viewBox="0 0 600 440" aria-hidden="true">\(art)</svg></div></div>
         \(body)
         \(contact)
         </main>

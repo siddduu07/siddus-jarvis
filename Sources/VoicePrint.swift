@@ -9,7 +9,9 @@ final class VoicePrint: @unchecked Sendable {
     static let rate = 16000.0
     /// The owner's voice as numbers, and how close a new voice must be. The bar comes from how
     /// alike the owner's own setup clips were, kept within sensible limits.
-    struct Owner: Codable { var print: [Float]; var bar: Float }
+    struct Owner: Codable { var print: [Float]; var bar: Float; var learned: [[Float]]?; var noisy: [[Float]]? }
+    /// How alike a voice was, and what it needed.
+    struct Match { var score: Float; var bar: Float; var ok: Bool { score >= bar }; var clearlyOther: Bool { score < bar - 0.1 } }
 
     private let model: MLModel? = {
         guard let url = Bundle.main.url(forResource: "CamPlusPlus", withExtension: "mlmodelc") else { return nil }
@@ -35,7 +37,9 @@ final class VoicePrint: @unchecked Sendable {
         // Compare each clip with the others: they must all sound like one person.
         let own = prints.indices.map { i in Self.dot(prints[i], average(prints.indices.filter { $0 != i }.map { prints[$0] })) }
         guard let worst = own.min(), worst > 0.6 else { return false }
-        let new = Owner(print: average(prints), bar: min(0.7, max(0.5, worst - 0.1)))
+        let new = Owner(print: average(prints), bar: min(0.7, max(0.5, worst - 0.1)),
+                        // The same voice with a fan or traffic behind it, so a quiet setup also works in a noisy room.
+                        noisy: [Float(0.15), 0.5].map { k in average(clips.compactMap { embed(Self.hiss($0, k)) }) })
         do {
             try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(new).write(to: Self.file, options: .atomic)
@@ -48,10 +52,23 @@ final class VoicePrint: @unchecked Sendable {
     /// Whether this is the owner. Very short replies like "yes" are harder to judge, so their bar is a
     /// little lower. Nil when there's too little speech to tell.
     func isOwner(_ samples: [Float]) -> Bool? {
-        guard let o = lock.withLock({ owner }) else { return true }
-        guard let e = embed(samples) else { return nil }
+        guard enrolled else { return true }
+        return match(samples)?.ok
+    }
+    func match(_ samples: [Float]) -> Match? {
+        guard let o = lock.withLock({ owner }), let e = embed(samples) else { return nil }
         let short = Double(Self.trim(samples).count) < Self.rate * 1.2
-        return Self.dot(e, o.print) >= o.bar - (short ? 0.18 : 0)
+        return Match(score: ([o.print] + (o.noisy ?? []) + (o.learned ?? [])).map { Self.dot(e, $0) }.max()!, bar: o.bar - (short ? 0.18 : 0))
+    }
+    /// "That was me": remembers how the owner sounded this time, such as further away or tired.
+    /// Refuses a voice that is nothing like the owner's, which is more likely someone else.
+    func learn(_ samples: [Float]) -> Bool {
+        guard var o = lock.withLock({ owner }), let e = embed(samples), Self.dot(e, o.print) >= 0.25 else { return false }
+        o.learned = Array(((o.learned ?? []) + [e]).suffix(6))
+        guard let d = try? JSONEncoder().encode(o), (try? d.write(to: Self.file, options: .atomic)) != nil else { return false }
+        let new = o
+        lock.withLock { owner = new }
+        return true
     }
     func hasEnoughSpeech(_ samples: [Float]) -> Bool { Double(Self.trim(samples).count) > Self.rate * 1.5 }
 
@@ -71,6 +88,10 @@ final class VoicePrint: @unchecked Sendable {
         return Self.unit((0..<v.count).map { v[$0].floatValue })
     }
 
+    private static func hiss(_ s: [Float], _ amount: Float) -> [Float] {
+        let level = vDSP.rootMeanSquare(s) * amount * 1.732
+        return s.map { $0 + Float.random(in: -1...1) * level }
+    }
     static func dot(_ a: [Float], _ b: [Float]) -> Float { vDSP.dot(a, b) }
     private static func unit(_ v: [Float]) -> [Float] { vDSP.divide(v, max(1e-9, sqrt(vDSP.sumOfSquares(v)))) }
 

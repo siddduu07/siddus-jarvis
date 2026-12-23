@@ -5,7 +5,7 @@ enum Action: String, CaseIterable {
     case chat, lookup, web_search, open_website, open_app, quit_app, play_song, media, volume
     case weather, time, timer, reminder, list_reminders, calendar_add, calendar_today
     /// Read by rule in Control.parse; never offered to the model.
-    case type_text, press_keys, click, window, open_folder, open_file, trash_file, shortcut, brightness, wifi, alarm, list_alarms, cancel_alarm, complete_reminder, settings_page, bluetooth, night_shift, make_site, edit_site, open_site, publish_site, unpublish_site, change_time, adjust, nepal
+    case type_text, press_keys, click, window, open_folder, open_file, trash_file, shortcut, brightness, wifi, alarm, list_alarms, cancel_alarm, complete_reminder, settings_page, bluetooth, night_shift, make_site, edit_site, open_site, publish_site, unpublish_site, change_time, adjust, nepal, history
     case note, email, message, find_file, screenshot, dark_mode, battery, lock, sleep, restart, shutdown
 
     var help: String {
@@ -37,7 +37,7 @@ enum Action: String, CaseIterable {
         case .sleep: "put the Mac to sleep"
         case .restart: "restart the Mac"
         case .shutdown: "shut down the Mac"
-        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust, .nepal: ""
+        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust, .nepal, .history: ""
         }
     }
 }
@@ -48,7 +48,7 @@ extension Action {
     private var gate: String? {
         switch self {
         case .chat: nil
-        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust, .nepal: "(?!)"
+        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust, .nepal, .history: "(?!)"
         case .lookup: "who|who's|what|what's|when|where|which|how (many|tall|old|big|far|long|high|deep|much)|tell me about|look up|capital|define|explain"
         case .web_search: "search|google|look up|news|price|prices|score|scores|cheap|buy|latest|online|near me|tickets?|flights?"
         case .open_website: "website|web ?site|dot|go to|visit|[a-z0-9-]+\\.[a-z]{2,}|open (youtube|google|gmail|facebook|instagram|twitter|reddit|github|netflix|amazon|wikipedia|linkedin|tiktok|whatsapp web|chatgpt|claude)"
@@ -221,6 +221,8 @@ final class Brain {
     }
 
     /// Very common commands skip the model, so they are instant.
+    /// True when the last thing done was inside an app, such as typing, or nothing recent can be taken back.
+    static var inApp = true
     static func quick(_ command: String) -> Step? {
         let c = command.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .?!,"))
         func has(_ p: String) -> Bool { c.range(of: "^(?:\(p))$", options: .regularExpression) != nil }
@@ -233,6 +235,11 @@ final class Brain {
         if has("(next|skip)( song| track)?|skip this song") { return Step(action: .media, target: "next") }
         if has("lock (the |my )?(screen|mac|computer)") { return Step(action: .lock) }
         if has("(take a )?screenshot") { return Step(action: .screenshot) }
+        if let w = History.wish(command) {
+            // "Undo" straight after typing or clicking means the app's own undo.
+            let plain = w == .undo && command.range(of: #"^\W*(?:please )?undo(?: that| this| it)?\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+            if !(plain && inApp) { return Step(action: .history) }
+        }
         if let s = Sites.parse(command) { return s }
         if Nepal.matches(command) { return Step(action: .nepal) }
         if Actions.office(command) != nil { return Step(action: .lookup, target: command) }

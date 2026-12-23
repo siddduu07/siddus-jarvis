@@ -30,11 +30,12 @@ final class Assistant: ObservableObject {
 
     func start() {
         actions.watchApps()
+        actions.builder.onType = { [weak self] in self?.submit($0) }
         actions.alarms.onRing = { [weak self] in self?.reply($0, listenAfter: true) }
         actions.alarms.load()
-        listener.onWake = { [weak self] in self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
-        listener.onCalled = { [weak self] in self?.answerCall() }
-        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; self.brain.prepare($0) } }
+        listener.onWake = { [weak self] in self?.called = true; self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
+        listener.onCalled = { [weak self] in self?.called = true; self?.answerCall() }
+        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; if !self.actions.builder.active { self.brain.prepare($0) } } }
         listener.onPartial = { [weak self] in self?.hearing = $0 }
         listener.onCommand = { [weak self] in self?.heard($0, $1) }
         listener.onTimeout = { [weak self] in
@@ -97,6 +98,14 @@ final class Assistant: ObservableObject {
     @Published var onlyMyVoice = UserDefaults.standard.object(forKey: "onlyMyVoice") as? Bool ?? true { didSet { UserDefaults.standard.set(onlyMyVoice, forKey: "onlyMyVoice") } }
     private var clips: [[Float]] = []
     private var strangers = 0
+    /// The last thing ignored, in case it was the owner after all. Kept in memory only.
+    @Published private(set) var missed: (text: String, sound: [Float])?
+    private var called = false   // Someone has just said "Jarvis", and what follows hasn't been heard yet.
+    static let refusal = "You are not my lord. I only listen to my lord Siddu."
+    /// Speak up only when a clearly different voice is talking to Jarvis, not for a TV or people chatting nearby.
+    nonisolated static func refuses(_ text: String, owner: Bool?, called: Bool) -> Bool {
+        owner == false && (called || text.range(of: #"\bjarvis\b"#, options: [.regularExpression, .caseInsensitive]) != nil)
+    }
 
     func startVoiceSetup() {
         guard VoicePrint.shared.available else { notice = "The voice model is missing. Run build.sh again."; return }
@@ -124,13 +133,33 @@ final class Assistant: ObservableObject {
     private func heard(_ text: String, _ sound: [Float]) {
         if setupStep != nil { setupHeard(sound); return }
         let anyone = !onlyMyVoice || !voiceSet || actions.alarms.ringing != nil && Self.stopsAlarm(text)   // Anyone may stop an alarm.
-        if anyone || VoicePrint.shared.isOwner(sound) == true { strangers = 0; notice = ""; submit(text); return }
+        let match = anyone ? nil : VoicePrint.shared.match(sound), owner = anyone ? true : match?.ok, wasCalled = called
+        called = false
+        if owner == true { strangers = 0; notice = ""; missed = nil; submit(text); return }
         strangers += 1
         working = false
-        notice = "I ignored that: it didn't sound like you."
+        missed = match == nil ? nil : (text, sound)
+        notice = match.map { "I ignored “\(text)”: the voice matched \(Int(max(0, $0.score) * 100))%, and I need \(Int(($0.bar * 100).rounded(.up)))%." } ?? "I ignored that: there was too little speech to tell who it was."
+        if Self.refuses(text, owner: owner, called: wasCalled) {
+            // The owner may be in the middle of something, so keep that open.
+            let busy = pending != nil || actions.builder.active
+            if !busy { talking = false }
+            // Close, but not close enough: may well be the owner, so ask again.
+            if let match, !match.clearlyOther { talking = true; reply("I'm not sure that was you. Please say it again.", listenAfter: true); return }
+            reply(Self.refusal, listenAfter: busy)
+            return
+        }
         // Keep the conversation open for the owner, but don't let a TV hold it open for ever.
         if talking, strangers < 3 || pending != nil && strangers < 5 { state = .listening; hearing = ""; listener.capture(patience: Self.patience) }
         else { strangers = 0; pending = nil; rest() }
+    }
+
+    /// The owner was turned away by mistake: learn from it, then do what was asked.
+    func thatWasMe() {
+        guard let m = missed else { return }
+        missed = nil; notice = ""; strangers = 0
+        guard VoicePrint.shared.learn(m.sound) else { reply("That sounded nothing like the voice I know. Please set up your voice again."); return }
+        submit(m.text)
     }
 
     private func rest() {
@@ -166,6 +195,12 @@ final class Assistant: ObservableObject {
             if Self.isNo(text) { return ("Very well, cancelled.", false) }
             // Anything else drops the pending action and is treated as a new command.
         }
+        // While a website is being built, what's said is about the page, unless it's clearly something else.
+        if let o = await actions.builder.hear(text) {
+            pending = o.confirm; expecting = nil
+            brain.remember(user: text, reply: o.reply)
+            return (o.reply, pending != nil || actions.builder.active)
+        }
         let answer = expecting
         expecting = nil
         if let answer, !Self.isNo(text), let o = await answer(text) {
@@ -189,7 +224,7 @@ final class Assistant: ObservableObject {
             }
             let r = replies.joined(separator: " ")
             brain.remember(user: text, reply: r)
-            return (r, pending != nil || expecting != nil)
+            return (r, pending != nil || expecting != nil || actions.builder.active)
         } catch {
             return (await brain.chat(text), false)
         }

@@ -53,7 +53,7 @@ extension Actions {
     }
     func noteLevel(_ kind: Levels.Kind, from: Int, to: Int) {
         level = kind
-        if to != from { levelWay = to > from ? 1 : -1 }
+        if to != from { undo = .level(brightness: kind == .brightness, from: from); levelWay = to > from ? 1 : -1 }
     }
     /// "Lower it more": repeats on whatever was last changed, or asks which.
     func adjust(_ said: String) async -> Outcome {
