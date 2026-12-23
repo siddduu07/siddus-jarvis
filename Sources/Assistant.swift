@@ -14,6 +14,8 @@ final class Assistant: ObservableObject {
     @Published var micOn = false
     @Published private(set) var pending: (() async -> String)?
 
+    private var expecting: ((String) async -> Outcome?)?
+
     /// True from the first "Jarvis" until it goes quiet or the user says goodbye.
     /// While true, every sentence is a command and the name isn't needed.
     private var talking = false
@@ -28,12 +30,14 @@ final class Assistant: ObservableObject {
         actions.watchApps()
         actions.alarms.onRing = { [weak self] in self?.reply($0, listenAfter: true) }
         actions.alarms.load()
-        listener.onWake = { [weak self] in self?.talking = true; self?.state = .listening; Chime.play() }
+        listener.onWake = { [weak self] in self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
+        listener.onCalled = { [weak self] in self?.answerCall() }
+        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.brain.prepare($0) } }
         listener.onPartial = { [weak self] in self?.hearing = $0 }
         listener.onCommand = { [weak self] in self?.heard($0, $1) }
         listener.onTimeout = { [weak self] in
             if let self, self.setupStep != nil { self.askSetup(); return }
-            self?.pending = nil; NSSound(named: "Bottle")?.play(); self?.rest() }
+            self?.pending = nil; self?.expecting = nil; NSSound(named: "Bottle")?.play(); self?.rest() }
         listener.onLevel = { [weak self] in if let self, self.state == .listening || self.level != 0 { self.level = self.state == .listening ? $0 : 0 } }
         listener.onError = { [weak self] in self?.problem = $0; self?.micOn = false; self?.state = .off }
         problem = Brain.problem
@@ -156,6 +160,14 @@ final class Assistant: ObservableObject {
             if Self.isNo(text) { return ("Very well, cancelled.", false) }
             // Anything else drops the pending action and is treated as a new command.
         }
+        let answer = expecting
+        expecting = nil
+        if let answer, !Self.isNo(text), let o = await answer(text) {
+            pending = o.confirm; expecting = o.follow
+            brain.remember(user: text, reply: o.reply)
+            return (o.reply, pending != nil || expecting != nil)
+        }
+        if answer != nil, Self.isNo(text) { return ("Very well, I'll leave it.", false) }
         if Self.isGoodbye(text) || Self.isNo(text) { talking = false; return ("Very well. Say Jarvis when you need me.", false) }
         if text.range(of: #"^\W*(learn|set ?up|remember|train) my voice\W*$|^\W*only listen to me\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
             Task { try? await Task.sleep(for: .seconds(4)); startVoiceSetup() }
@@ -167,10 +179,11 @@ final class Assistant: ObservableObject {
                 let o = await actions.run(try await brain.plan(part), said: part)
                 replies.append(o.reply)
                 if let c = o.confirm { pending = c; break }
+                if let f = o.follow { expecting = f; break }
             }
             let r = replies.joined(separator: " ")
             brain.remember(user: text, reply: r)
-            return (r, pending != nil)
+            return (r, pending != nil || expecting != nil)
         } catch {
             return (await brain.chat(text), false)
         }
@@ -187,6 +200,17 @@ final class Assistant: ObservableObject {
     }
     nonisolated static func isNo(_ s: String) -> Bool {
         s.range(of: #"^\W*(no|nope|cancel|stop|never ?mind|don't|forget it)( (thanks|thank you|it|that|please|send it|do it))*\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// "Jarvis" on its own. When a command follows in the same breath, that's answered instead.
+    private func answerCall() {
+        guard setupStep == nil else { return }
+        listener.pause()   // So it doesn't hear itself.
+        state = .speaking
+        speaker.say("Yes, my lord.") { [weak self] in
+            guard let self, self.state == .speaking else { return }
+            if self.micOn { self.state = .listening; self.listener.capture(patience: Self.patience) } else { self.rest() }
+        }
     }
 
     private func reply(_ text: String, listenAfter: Bool = false) {

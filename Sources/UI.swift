@@ -1,3 +1,4 @@
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -18,6 +19,7 @@ struct JarvisApp: App {
 final class Background: NSObject, NSApplicationDelegate {
     let jarvis = Assistant()
     private var activity: NSObjectProtocol?
+    private var watching: AnyCancellable?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // Never two at once: the newer copy bows out.
@@ -30,6 +32,7 @@ final class Background: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { jarvis.wokeUp() }
         }
         if AlwaysOn.isOn, SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }   // Replaced by AlwaysOn.
+        watching = jarvis.$state.map { $0 == .thinking }.removeDuplicates().sink { working in MainActor.assumeIsolated { Popup.shared.set(working) } }
         jarvis.start()
         if atLogin { DispatchQueue.main.async { NSApp.windows.filter { $0.styleMask.contains(.titled) }.forEach { $0.close() } } }
         else { NSApp.activate() }

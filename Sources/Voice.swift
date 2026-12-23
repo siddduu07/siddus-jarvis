@@ -59,6 +59,10 @@ final class Listener {
     var onPartial: (String) -> Void = { _ in }
     /// The command, and the sound of it being said.
     var onCommand: (String, [Float]) -> Void = { _, _ in }
+    /// Just the name was said, with nothing after it.
+    var onCalled: () -> Void = {}
+    /// A short gap: a chance to start thinking before it's certain the command is over.
+    var onPause: (String) -> Void = { _ in }
     var onTimeout: () -> Void = {}
     var onLevel: (Float) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
@@ -78,6 +82,7 @@ final class Listener {
     private let recorder = Recorder()
     private var speechStart: Date?
     private var timer: Timer?
+    private var early: Timer?
     private var observer: NSObjectProtocol?
 
     /// Hands microphone buffers to whichever recognition request is current.
@@ -114,7 +119,7 @@ final class Listener {
     func pause(releaseMic: Bool = false) {
         mode = .off
         generation += 1
-        timer?.invalidate()
+        timer?.invalidate(); early?.invalidate()
         sink.set(nil)
         task?.cancel(); task = nil
         if releaseMic { stopEngine() }
@@ -181,7 +186,19 @@ final class Listener {
             command = (wokeHere ? WakeWord.command(in: text) : WakeWord.leading(in: text)) ?? text
         }
         onPartial(command)
-        arm(command.isEmpty ? 7 : 2.0)   // Allows a natural pause mid-sentence.
+        arm(command.isEmpty ? 7 : MainActor.assumeIsolated { Pace.wait(after: command) })
+        early?.invalidate()
+        if command.isEmpty, wokeHere {
+            early = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: false) { [weak self] _ in
+                guard let self, self.mode == .capturing, self.command.isEmpty else { return }
+                self.onCalled()
+            }
+        }
+        guard !command.isEmpty else { return }
+        early = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+            guard let self, self.mode == .capturing, !self.command.isEmpty else { return }
+            self.onPause(self.command)
+        }
     }
 
     private func arm(_ seconds: TimeInterval) {

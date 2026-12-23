@@ -13,7 +13,7 @@ final class VoicePrint: @unchecked Sendable {
 
     private let model: MLModel? = {
         guard let url = Bundle.main.url(forResource: "CamPlusPlus", withExtension: "mlmodelc") else { return nil }
-        let c = MLModelConfiguration(); c.computeUnits = .cpuAndNeuralEngine
+        let c = MLModelConfiguration(); c.computeUnits = .cpuOnly   // The Neural Engine recompiles the model after every app update, which froze Jarvis for up to a minute.
         return try? MLModel(contentsOf: url, configuration: c)
     }()
     private let lock = NSLock()

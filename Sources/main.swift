@@ -5,6 +5,12 @@ import Foundation
 let args = CommandLine.arguments
 if args.count == 2, args[1] == "--install" {   // Used by build.sh.
     do { try AlwaysOn.set(true); exit(0) } catch { print(error); exit(1) }
+} else if args.count == 3, args[1] == "--connect" {   // Prints the key to add to that repository.
+    Task { @MainActor in
+        guard let key = await GitHub.connect(args[2]) else { print("That didn't work. Use: --connect owner/repository"); exit(1) }
+        print(key); exit(0)
+    }
+    RunLoop.main.run()
 } else if args.count > 2, args[1] == "--plan" || args[1] == "--do" {
     Task { @MainActor in
         let jarvis = Assistant()

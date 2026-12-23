@@ -5,7 +5,7 @@ enum Action: String, CaseIterable {
     case chat, lookup, web_search, open_website, open_app, quit_app, play_song, media, volume
     case weather, time, timer, reminder, list_reminders, calendar_add, calendar_today
     /// Read by rule in Control.parse; never offered to the model.
-    case type_text, press_keys, click, window, open_folder, open_file, trash_file, shortcut, brightness, wifi, alarm, list_alarms, cancel_alarm, complete_reminder, settings_page, bluetooth, night_shift
+    case type_text, press_keys, click, window, open_folder, open_file, trash_file, shortcut, brightness, wifi, alarm, list_alarms, cancel_alarm, complete_reminder, settings_page, bluetooth, night_shift, make_site, edit_site, open_site, publish_site, unpublish_site, change_time, adjust
     case note, email, message, find_file, screenshot, dark_mode, battery, lock, sleep, restart, shutdown
 
     var help: String {
@@ -37,7 +37,7 @@ enum Action: String, CaseIterable {
         case .sleep: "put the Mac to sleep"
         case .restart: "restart the Mac"
         case .shutdown: "shut down the Mac"
-        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift: ""
+        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust: ""
         }
     }
 }
@@ -48,7 +48,7 @@ extension Action {
     private var gate: String? {
         switch self {
         case .chat: nil
-        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift: "(?!)"
+        case .type_text, .press_keys, .click, .window, .open_folder, .open_file, .trash_file, .shortcut, .brightness, .wifi, .alarm, .list_alarms, .cancel_alarm, .complete_reminder, .settings_page, .bluetooth, .night_shift, .make_site, .edit_site, .open_site, .publish_site, .unpublish_site, .change_time, .adjust: "(?!)"
         case .lookup: "who|who's|what|what's|when|where|which|how (many|tall|old|big|far|long|high|deep|much)|tell me about|look up|capital|define|explain"
         case .web_search: "search|google|look up|news|price|prices|score|scores|cheap|buy|latest|online|near me|tickets?|flights?"
         case .open_website: "website|web ?site|dot|go to|visit|[a-z0-9-]+\\.[a-z]{2,}|open (youtube|google|gmail|facebook|instagram|twitter|reddit|github|netflix|amazon|wikipedia|linkedin|tiktok|whatsapp web|chatgpt|claude)"
@@ -120,6 +120,11 @@ final class Brain {
     /// Splits "open YouTube and turn the volume up" into separate commands. Done in code, not by the
     /// model, which likes to add steps nobody asked for. Only splits where a new instruction starts.
     static func split(_ command: String) -> [String] {
+        // A website request is one long description: only "and publish it" is a separate step.
+        if Sites.isMake(command) {
+            let cut = command.replacingOccurrences(of: #",? (?:and then|and|then) (?=(?:publish|push|upload|deploy|put|post) (?:it|this|that)\b)"#, with: "\u{1}", options: [.regularExpression, .caseInsensitive])
+            return cut.split(separator: "\u{1}").map(String.init)
+        }
         // What follows these is free text that may itself contain "and".
         if command.range(of: #"\b(message|text|tell|email|mail|note|write|remind|task|type|say(ing)?)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return [command] }
         let verbs = "press|click|scroll|copy|paste|select|save|undo|run|minimi[sz]e|open|launch|close|quit|play|pause|turn|set|mute|unmute|take|start|search|google|find|show|lock|go to|what|what's|who|how|add|schedule|check|skip"
@@ -127,9 +132,25 @@ final class Brain {
         return Array(marked.split(separator: "\u{1}").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4))
     }
 
+    private var ready: [String: Task<Step, Error>] = [:]
+    func warmUp() { talk.prewarm() }
+    /// Starts working out what a command means before it's certain to be finished. Nothing is carried out.
+    func prepare(_ command: String) {
+        for part in Self.split(command) where ready[part] == nil && Self.quick(part) == nil {
+            if ready.count > 1 { ready.values.forEach { $0.cancel() }; ready = [:] }
+            ready[part] = Task { try await self.think(part) }
+        }
+    }
+
     /// Picks the one action a single command asks for.
     func plan(_ command: String) async throws -> Step {
+        let early = ready[command]
+        ready = [:]
         if let quick = Self.quick(command) { return quick }
+        if let early, let step = try? await early.value { return step }
+        return try await think(command)
+    }
+    private func think(_ command: String) async throws -> Step {
         let allowed = Action.allowed(for: command)
         if allowed == [.chat] { return Step(action: .chat) }
         let step = DynamicGenerationSchema(name: "Step", properties: [
@@ -150,6 +171,7 @@ final class Brain {
                      text: Self.clean(try c.value(String.self, forProperty: "text")))
         // Who, where and which must come from the user's words (or the last exchange), never from the model.
         if !Self.grounded(s.target, in: command + " " + lastExchange) { s.target = "" }
+        if s.action == .weather, s.target.range(of: "^(today|tomorrow|tonight|now|this week|outside|here)$", options: [.regularExpression, .caseInsensitive]) != nil { s.target = "" }   // A day isn't a city.
         if action != .email, !Self.grounded(s.text, in: command + " " + lastExchange) { s.text = "" }
         return s
     }
@@ -211,12 +233,31 @@ final class Brain {
         if has("(next|skip)( song| track)?|skip this song") { return Step(action: .media, target: "next") }
         if has("lock (the |my )?(screen|mac|computer)") { return Step(action: .lock) }
         if has("(take a )?screenshot") { return Step(action: .screenshot) }
+        if let s = Sites.parse(command) { return s }
+        if Levels.isBrightness(command) { return Step(action: .brightness, text: command) }
+        if Levels.isFollowUp(command) { return Step(action: .adjust) }
+        if Change.matches(command) { return Step(action: .change_time) }
         // "open notes" means the app, not writing a note.
         if let r = c.range(of: "^(please )?(open|launch|start)( up)? ", options: .regularExpression) {
             let name = String(c[r.upperBound...])
             if Actions.findApp(name) != nil { return Step(action: .open_app, target: name) }
         }
         if let s = Control.parse(command) { return s }
+        if let r = c.range(of: "^(?:please )?(?:search|look|find)(?: for)? (?=.*\\b(?:files?|folder|document)$)", options: .regularExpression) { return Step(action: .find_file, target: String(c[r.upperBound...])) }
+        // The words searched for are kept exactly as said.
+        if let r = c.range(of: "^(?:please )?(?:(?:search|google|look up)(?: (?:the (?:web|internet)|online|google|on google|in the browser))?(?: for)?) (?=\\S)", options: .regularExpression),
+           c.range(of: "\\b(?:file|files|folder|document|my mac|youtube)\\b", options: .regularExpression) == nil {
+            return Step(action: .web_search, target: c[r.upperBound...].replacingOccurrences(of: "(?: (?:on|in) (?:the )?(?:web|internet|google|browser))$", with: "", options: .regularExpression))
+        }
+        if has("(?:(?:tell me|read me|read|what(?:'s| is|'re| are)) )?(?:the |today's )?(?:latest |top )?(?:news|headlines)(?: (?:today|about .+|on .+|in .+|from .+))?") { return Step(action: .web_search, target: c) }
+        if let r = c.range(of: "^(?:please )?(?:open|go to|visit) (?=(?:youtube|google|gmail|facebook|instagram|twitter|reddit|github|netflix|amazon|wikipedia|linkedin|tiktok|chatgpt|claude)$)", options: .regularExpression) {
+            return Step(action: .open_website, target: c[r.upperBound...] + (c.hasSuffix("wikipedia") ? ".org" : c.hasSuffix("gmail") ? "" : c.hasSuffix("claude") ? ".ai" : ".com"))
+        }
+        if let r = c.range(of: "^(?:please )?play (?=\\S)", options: .regularExpression), !has("(?:please )?play (?:it|this|that|again|(?:some |the |my )?(?:music|songs?)|next.*|previous.*|.* (?:on|in|from) .*)") { return Step(action: .play_song, target: String(c[r.upperBound...])) }
+        if let r = c.range(of: "^(?:what(?:'s| is) the |how(?:'s| is) the )?(?:weather|forecast)(?: like)?(?: (?:today|now|right now))?(?: (?:in|for|at) )?", options: .regularExpression) {
+            let place = c[r.upperBound...].replacingOccurrences(of: "(?: ?(?:today|now|right now|like))+$", with: "", options: .regularExpression)
+            if place.isEmpty || (c[..<r.upperBound].hasSuffix(" ") && place.range(of: "tomorrow|week|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|like|be ", options: .regularExpression) == nil) { return Step(action: .weather, target: place) }
+        }
         if isAboutMaker(c) || has(whoAreYou) { return Step(action: .chat) }
         if Calc.answer(c) != nil || has("(how (do|can|should|would) (i|you)|should i|why) .*") { return Step(action: .chat) }
         if has("(please )?(delete|erase|wipe|format|remove|empty) .*") { return Step(action: .chat) }

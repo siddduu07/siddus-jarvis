@@ -1,13 +1,17 @@
 import AppKit
 import Contacts
 import EventKit
+import FoundationModels
 import UniformTypeIdentifiers
 
 struct Outcome {
     var reply: String
     /// Set when the action must not happen until the user says yes.
     var confirm: (() async -> String)?
+    /// Set after a question: tries the next thing said as its answer, or returns nil if it's something else.
+    var follow: ((String) async -> Outcome?)?
     init(_ reply: String, confirm: (() async -> String)? = nil) { self.reply = reply; self.confirm = confirm }
+    init(_ reply: String, follow: @escaping (String) async -> Outcome?) { self.reply = reply; self.follow = follow }
 }
 
 /// Everything Jarvis can do. It never runs made-up commands, and files only ever go to the Trash.
@@ -15,11 +19,15 @@ struct Outcome {
 final class Actions {
     let brain: Brain
     let alarms = Alarms()
-    private let events = EKEventStore()
+    let events = EKEventStore()
+    var recent: Change.Item?
+    var level: Levels.Kind?
+    var levelWay = 0
     init(brain: Brain) { self.brain = brain }
 
     func run(_ s: Step, said: String) async -> Outcome {
         let arg = s.target.isEmpty ? s.text : s.target
+        if ![.brightness, .volume, .adjust].contains(s.action) { level = nil }   // "It" now means something else.
         switch s.action {
         case .chat:
             if Brain.isAboutMaker(said) { return Outcome("I was made by my lord Siddhant Panthi.") }
@@ -33,7 +41,7 @@ final class Actions {
             return Outcome(await brain.chat(said))
         case .lookup: return await lookup(arg.isEmpty ? said : arg, question: said)
         case .web_search:
-            return open("https://www.google.com/search", query: ["q": arg.isEmpty ? said : arg], say: "Here's what I found for \(arg.isEmpty ? "that" : arg).")
+            return await webSearch(arg.isEmpty ? said : arg)
         case .open_website: return openWebsite(arg)
         case .open_app: return await openApp(arg)
         case .quit_app: return quitApp(arg)
@@ -80,9 +88,11 @@ final class Actions {
         case .open_file: return await openFile(s.target)
         case .trash_file: return await trashFile(s.target)
         case .shortcut: return await runShortcut(s.target)
-        case .brightness:
-            let level = Control.brightness { now in s.target == "up" ? now + 0.15 : s.target == "down" ? now - 0.15 : (Float(s.target) ?? 50) / 100 }
-            return Outcome(level.map { "Brightness at \(Int(($0 * 100).rounded()))." } ?? "I can't change this screen's brightness.")
+        case .brightness: return brightness(said)
+        case .adjust:
+            // "Set it to 8" is a level right after changing one, and a time otherwise.
+            if level == nil, Change.matches(said), recent != nil { return await change(said) }
+            return await adjust(said)
         case .alarm: return setAlarm(said)
         case .list_alarms:
             let list = alarms.all
@@ -102,10 +112,49 @@ final class Actions {
             let device = String(ports[r].split(separator: " ").last!)
             let ok = await Shell.run("/usr/sbin/networksetup", ["-setairportpower", device, s.target]).code == 0
             return Outcome(ok ? "Wi-Fi is \(s.target)." : "I couldn't change the Wi-Fi.")
+        case .change_time: return await change(said)
+        case .make_site: return await makeSite(said)
+        case .edit_site: return await editSite(said)
+        case .open_site:
+            guard let s = Sites.current(said) else { return Outcome("I haven't made a website yet.") }
+            return Outcome(NSWorkspace.shared.open(Sites.page(s.slug)) ? "Here's \(s.name)." : "I couldn't open it.")
+        case .publish_site: return publishSite(said)
+        case .unpublish_site:
+            guard let s = Sites.current(said) else { return Outcome("I haven't made a website yet.") }
+            guard GitHub.connected else { return Outcome("GitHub isn't connected yet.") }
+            return Outcome("Shall I take \(s.name) off GitHub? Your copy on this Mac stays.") { await GitHub.unpublish(s) }
         case .sleep: return Outcome("Shall I put the Mac to sleep?") { await self.power("sleep", "Good night.") }
         case .restart: return Outcome("Restarting will close your apps. Shall I go ahead?") { await self.power("restart", "Restarting now.") }
         case .shutdown: return Outcome("Shutting down will close your apps. Shall I go ahead?") { await self.power("shut down", "Goodbye.") }
         }
+    }
+
+    // MARK: Websites
+
+    private func makeSite(_ said: String) async -> Outcome {
+        do {
+            let s = try await Sites.write(said)
+            try Sites.save(s)
+            NSWorkspace.shared.open(Sites.page(s.slug))
+            let done = "\(s.name) is ready, and open in your browser. I wrote the words myself, so check them first."
+            guard GitHub.connected else { return Outcome(done) }
+            return Outcome(done + " Shall I put it on your GitHub, where anyone can see it?") { await GitHub.publish(s) }
+        } catch LanguageModelSession.GenerationError.guardrailViolation { return Outcome("I'm afraid I can't write that one.") }
+        catch { return Outcome(Brain.problem ?? "I couldn't finish that website. Try describing it in fewer words.") }
+    }
+    private func editSite(_ said: String) async -> Outcome {
+        guard var s = Sites.current(said) else { return Outcome("I haven't made a website yet.") }
+        do {
+            guard let done = try await Sites.edit(&s, said) else { return Outcome("I can change its name, headline, colour or style, and add or remove sections.") }
+            try Sites.save(s)
+            NSWorkspace.shared.open(Sites.page(s.slug))
+            return Outcome(done)
+        } catch { return Outcome("I couldn't make that change.") }
+    }
+    private func publishSite(_ said: String) -> Outcome {
+        guard let s = Sites.current(said) else { return Outcome("I haven't made a website yet. Tell me what it should be about.") }
+        guard GitHub.connected else { return Outcome("GitHub isn't connected yet, so \(s.name) is only on this Mac.") }
+        return Outcome("Shall I put \(s.name) on your GitHub, where anyone can see it?") { await GitHub.publish(s) }
     }
 
     // MARK: Apps, web and files
@@ -275,20 +324,15 @@ final class Actions {
         return await script("tell application \"\(app)\" to \(verb)", ok: ["play": "Playing.", "pause": "Paused.", "next track": "Next one.", "previous track": "Going back."][verb]!)
     }
 
-    private func volume(_ t: String) async -> Outcome {
+    func volume(_ t: String) async -> Outcome {
+        level = .volume
         if t.contains("unmute") { return await script("set volume output muted false", ok: "Sound is back on.") }
         if t.contains("mute") { return await script("set volume output muted true", ok: "Muted.") }
         let now = Int(await Shell.run("/usr/bin/osascript", ["-e", "output volume of (get volume settings)"]).out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 50
-        let v: Int
-        let step = t.range(of: #"\bby\b"#, options: .regularExpression) != nil
-        let n = t.range(of: #"\d+"#, options: .regularExpression).flatMap { Int(t[$0]) }
-        let down = t.range(of: #"\b(down|lower|quieter|softer|decrease|reduce)\b"#, options: .regularExpression) != nil
-        let up = t.range(of: #"\b(up|raise|louder|increase|higher)\b"#, options: .regularExpression) != nil
-        if let n, !step { v = n } else if up { v = now + (n ?? 15) } else if down { v = now - (n ?? 15) }
-        else if t.contains("max") || t.contains("full") { v = 100 } else if t.contains("half") { v = 50 }
-        else { return Outcome("What level, from 0 to 100?") }
-        let level = max(0, min(100, v))
-        return await script("set volume output volume \(level) without output muted", ok: "Volume at \(level).")
+        guard let new = Levels.target(t, now: now, last: levelWay) else { return Outcome("What level, from 0 to 100?", follow: { [self] in $0.contains(where: \.isNumber) && $0.count < 20 ? await volume("volume to " + $0.lowercased()) : nil }) }
+        noteLevel(.volume, from: now, to: new)
+        if new == now, new >= 100 || new <= 0 { return Outcome(new <= 0 ? "The volume is already at zero." : "The volume is already at its highest.") }
+        return await script("set volume output volume \(new) without output muted", ok: "Volume at \(new).")
     }
 
     private func screenshot() async -> Outcome {
@@ -297,6 +341,7 @@ final class Actions {
         }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         let path = FileManager.default.homeDirectoryForCurrentUser.path + "/Desktop/Jarvis \(f.string(from: Date())).png"
+        Popup.shared.hideNow()
         let r = await Shell.run("/usr/sbin/screencapture", ["-x", path])
         return Outcome(r.code == 0 && FileManager.default.fileExists(atPath: path) ? "Done. It's on your desktop." : "The screenshot didn't work.")
     }
@@ -330,13 +375,50 @@ final class Actions {
     }
 
     private func lookup(_ topic: String, question: String) async -> Outcome {
-        let j = await getJSON("https://en.wikipedia.org/w/api.php", ["action": "query", "generator": "search", "gsrsearch": topic, "gsrlimit": "1",
-            "prop": "extracts", "explaintext": "1", "exintro": "1", "format": "json", "redirects": "1"])
-        if let pages = (j?["query"] as? [String: Any])?["pages"] as? [String: Any],
-           let text = (pages.values.first as? [String: Any])?["extract"] as? String, !text.isEmpty,
-           let a = await brain.answer(question, from: text) { return Outcome(a) }
-        if j == nil { return Outcome("I can't reach the internet to look that up.") }
-        return open("https://www.google.com/search", query: ["q": question], say: "I couldn't find a sure answer, so I've searched the web for you.")
+        if let a = await findAnswer(topic, question: question) { return Outcome(a) }
+        return open("https://www.google.com/search", query: ["q": question], say: "I couldn't find a sure answer to read out, so I've opened the search results for you.")
+    }
+
+    /// Opens the results in the browser and reads out a short answer too.
+    private func webSearch(_ words: String) async -> Outcome {
+        let opened = open("https://www.google.com/search", query: ["q": words], say: "")
+        guard opened.reply.isEmpty else { return opened }
+        let isQuestion = words.range(of: #"^\W*(who|what|when|where|which|why|how|is|are|do|does|did|can)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        if let a = await findAnswer(words, question: isQuestion ? words : "In short, what is \(words)?") { return Outcome(a + " The full results are in your browser.") }
+        return Outcome("I've opened the results for \(words), but I couldn't find a clear answer to read out.")
+    }
+
+    /// Headlines for anything current, Wikipedia for facts, or nil when neither has it.
+    func findAnswer(_ topic: String, question: String) async -> String? {
+        func has(_ p: String) -> Bool { (topic + " " + question).range(of: "\\b(?:\(p))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+        // Live prices change all day and neither source has them, so never read out an old one.
+        if has("prices?|cost|costs|how much is|stock|share price|exchange rate|cheap|cheapest|buy|tickets?|near me") { return nil }
+        if has("news|headlines?|latest|scores?|today|right now|happening") {
+            let q = topic.replacingOccurrences(of: #"(?i)\b(what's|what is|today's|the|latest|top|news|headlines?|about|on|today|right now|for|happening|in|me|tell|read|search)\b|[?.!,]"#, with: "", options: .regularExpression)
+                .split(separator: " ").joined(separator: " ")
+            let titles = await headlines(q)
+            return titles.isEmpty ? nil : "Here are the latest headlines\(q.isEmpty ? "" : " on \(q)"). " + titles.map { $0.last == "?" || $0.last == "!" ? $0 : $0 + "." }.joined(separator: " ")
+        }
+        let j = await getJSON("https://en.wikipedia.org/w/api.php", ["action": "query", "generator": "search", "gsrsearch": topic, "gsrlimit": "3",
+            "prop": "extracts", "explaintext": "1", "exintro": "1", "exlimit": "3", "format": "json", "redirects": "1"])
+        let pages = ((j?["query"] as? [String: Any])?["pages"] as? [String: [String: Any]] ?? [:]).values.sorted { ($0["index"] as? Int ?? 9) < ($1["index"] as? Int ?? 9) }
+        let texts = pages.compactMap { p in (p["extract"] as? String).flatMap { $0.isEmpty ? nil : "\(p["title"] as? String ?? ""): \($0.prefix(1600))" } }
+        // The best match first; the others only if it doesn't have the answer.
+        guard let first = texts.first else { return nil }
+        if let a = await brain.answer(question, from: first) { return a }
+        return texts.count > 1 ? await brain.answer(question, from: texts.dropFirst().joined(separator: "\n\n")) : nil
+    }
+    private func headlines(_ topic: String) async -> [String] {
+        var c = URLComponents(string: topic.isEmpty ? "https://news.google.com/rss" : "https://news.google.com/rss/search")!
+        c.queryItems = (topic.isEmpty ? [] : [URLQueryItem(name: "q", value: topic + " when:7d")]) + [URLQueryItem(name: "hl", value: "en-US"), URLQueryItem(name: "gl", value: "US"), URLQueryItem(name: "ceid", value: "US:en")]
+        var t: [XMLNode] = []
+        for attempt in 0..<2 where t.isEmpty {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(400)) }
+            guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: c.url!, timeoutInterval: 6)) else { NSLog("Jarvis: news request failed"); continue }
+            t = (try? XMLDocument(data: d).nodes(forXPath: "/rss/channel/item/title")) ?? []
+            if t.isEmpty { NSLog("Jarvis: no headlines, status %d, %d bytes", (r as? HTTPURLResponse)?.statusCode ?? 0, d.count) }
+        }
+        return t.prefix(3).compactMap(\.stringValue).map { $0.replacingOccurrences(of: #" - [^-]+$"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: " .")) }
     }
 
     private func place(_ city: String) async -> [String: Any]? {
@@ -378,18 +460,21 @@ final class Actions {
     // MARK: Planning
 
     private func timer(_ s: Step, said: String) -> Outcome {
-        guard let secs = When.duration(in: said) else { return Outcome("How long should the timer be?") }
+        guard let secs = When.duration(in: said) else { return askTime("How long should the timer be?") { [self] in timer(s, said: $0) } }
         let length = When.spoken(secs)
         let what = s.text.range(of: #"\d|timer|minute|second|hour"#, options: [.regularExpression, .caseInsensitive]) == nil ? s.text : ""
-        alarms.add(Alarm(date: Date().addingTimeInterval(secs), label: what.isEmpty ? "Your \(length) timer" : what, isTimer: true))
+        let t = Alarm(date: Date().addingTimeInterval(secs), label: what.isEmpty ? "Your \(length) timer" : what, isTimer: true)
+        alarms.add(t); recent = .alarm(t.id)
         return Outcome("Timer set for \(length).")
     }
 
     private func setAlarm(_ said: String) -> Outcome {
-        guard let date = When.date(in: said) else { return Outcome("What time should I set the alarm for? Say, for example: set an alarm for 7 AM.") }
+        guard let date = When.date(in: said) else {
+            return askTime("What time should I set the alarm for?") { [self] in setAlarm("set an alarm " + $0.replacingOccurrences(of: #"^\W*(?:(?:for|at)\W+)?(?=\d)"#, with: "for ", options: [.regularExpression, .caseInsensitive])) }
+        }
         var a = Alarm(date: date, repeats: When.repeats(in: said))
         if a.repeats == .weekdays, Calendar.current.isDateInWeekend(date) { a.date = Alarms.next(after: Date(), like: a) }
-        alarms.add(a)
+        alarms.add(a); recent = .alarm(a.id)
         return Outcome("Alarm set for \(a.spoken). Your Mac needs to be awake for it to ring.")
     }
 
@@ -407,7 +492,7 @@ final class Actions {
         return Outcome("You have \(list.count) \(word)s: \(list.map(\.spoken).joined(separator: ", ")). Say which time to cancel, or cancel all \(word)s.")
     }
 
-    private func openReminders() async -> [EKReminder] {
+    func openReminders() async -> [EKReminder] {
         let p = events.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
         struct Box: @unchecked Sendable { let r: [EKReminder] }
         let b: Box = await withCheckedContinuation { c in events.fetchReminders(matching: p) { @Sendable rs in c.resume(returning: Box(r: rs ?? [])) } }
@@ -433,17 +518,9 @@ final class Actions {
         r.title = title.prefix(1).uppercased() + title.dropFirst()
         r.calendar = events.defaultCalendarForNewReminders()
         let when = When.date(in: said, daytime: true)
-        if let when {
-            r.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: when)
-            r.addAlarm(EKAlarm(absoluteDate: when))
-            switch When.repeats(in: said) {
-            case .daily: r.addRecurrenceRule(EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil))
-            case .weekdays: r.addRecurrenceRule(EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, daysOfTheWeek: [.monday, .tuesday, .wednesday, .thursday, .friday].map { EKRecurrenceDayOfWeek($0) },
-                daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil))
-            case .never: break
-            }
-        }
+        if let when { schedule(r, at: when, repeats: When.repeats(in: said)) }
         do { try events.save(r, commit: true) } catch { return Outcome("I couldn't save that reminder.") }
+        recent = .reminder(r.calendarItemIdentifier)
         return Outcome(when.map { "I'll remind you \(Alarm(date: $0, repeats: When.repeats(in: said)).spoken): \(title)." } ?? "Added to your reminders: \(title).")
     }
 
@@ -463,6 +540,7 @@ final class Actions {
         e.startDate = start; e.endDate = start.addingTimeInterval(3600)
         e.calendar = events.defaultCalendarForNewEvents
         do { try events.save(e, span: .thisEvent) } catch { return Outcome("I couldn't save that event.") }
+        recent = e.eventIdentifier.map { .event($0) }
         return Outcome("Added \(e.title!), \(When.spoken(start)), for one hour.")
     }
 
