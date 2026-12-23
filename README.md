@@ -16,6 +16,7 @@ It is free and needs no account or API key. Speech recognition and the AI model 
 - **People:** "Message Sam saying I'm running late", "Write an email to Priya"
 - **Web searches:** "Search for the tallest building in the world" opens the results and reads out a short answer. "Latest news about Nepal" reads headlines
 - **Questions:** "Who was Marie Curie?", "What time is it in Tokyo?", "What's 15 percent of 240?"
+- **Nepal:** "What's today's Nepali date?", "What is 10 Baisakh 2060 in English?", "When is Holi?", "What's the next Nepali festival?", "What time is it in Nepal?", "How much is 100 dollars in Nepali rupees?"
 - **Mac settings:** volume, brightness, Wi-Fi, Bluetooth, Night Shift, dark mode, "Open display settings", screenshots, lock, sleep, restart. Follow up with "lower it more", "again" or "a bit higher"
 - **Websites:** "Make a website for my cafe called Blue Cup", "Make it green", "Add a section about our coffee", "Push it to my GitHub"
 - **Anything else:** make a Shortcut in Apple's Shortcuts app and say "Run my shortcut" and its name
@@ -45,6 +46,12 @@ To publish, connect one GitHub repository, used only for these websites:
 4. After the first website is published, open **Settings > Pages** and choose the `main` branch.
 
 Jarvis always asks before publishing or taking a website down.
+
+## Nepali dates
+
+- Dates convert both ways from 2000 to 2090 BS (1943 to 2034). Every year's month lengths are agreed by at least two of three published tables: [nepali-datetime](https://github.com/amitgaru2/nepali-datetime), [bikram-sambat](https://github.com/medic/bikram-sambat) and [nepali-date-converter](https://github.com/subeshb1/Nepali-Date).
+- Festivals that follow the moon are listed only for 2083 BS, from [Hamro Patro's public holidays](https://www.hamropatro.com/nepali-public-holidays/2083). To add the next year, edit the list in `Sources/Nepal.swift`.
+- Exchange rates come from Nepal Rastra Bank.
 
 ## Requirements
 
