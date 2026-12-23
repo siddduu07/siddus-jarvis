@@ -99,9 +99,8 @@ final class Brain {
     private static let persona = """
     You are Jarvis, made by Siddhant Panthi. If asked who made, built or developed you, say you were made by your lord Siddhant Panthi. You are a calm, witty, loyal British butler-style assistant living on the user's Mac. \
     Your replies are read aloud: use one to three short sentences of plain speech, with no lists, markdown or emoji. \
-    If you are not sure of a fact, say so. Never claim to have done something on the computer.
+    Answer directly and helpfully from what you know: general knowledge, advice, recipes, stories and ideas are all welcome. Only say you are unsure about a fact you really don't know. Don't apologise, and don't talk about being an AI or what you can't do. When someone feels ill, give simple care tips and say when to see a doctor. Never claim to have done something on the computer.
     """
-    private var talk = LanguageModelSession(instructions: Brain.persona)
     private var lastExchange = ""
 
     static var problem: String? {
@@ -113,6 +112,13 @@ final class Brain {
         }
     }
 
+    private var said: [String] = []   // Its latest replies, so it doesn't say the same thing twice.
+    private var subject = ""   // The last request that made sense by itself.
+    private static func alike(_ a: String, _ b: String) -> Bool {
+        func w(_ s: String) -> Set<Substring> { Set(s.lowercased().split { !$0.isLetter }) }
+        let x = w(a), y = w(b)
+        return Double(x.intersection(y).count) >= 0.6 * Double(max(1, min(x.count, y.count)))
+    }
     func remember(user: String, reply: String) {
         lastExchange = "User: \(user.prefix(200))\nJarvis: \(reply.prefix(300))"
     }
@@ -133,7 +139,7 @@ final class Brain {
     }
 
     private var ready: [String: Task<Step, Error>] = [:]
-    func warmUp() { talk.prewarm() }
+    func warmUp() { LanguageModelSession(instructions: Self.persona).prewarm() }
     /// Starts working out what a command means before it's certain to be finished. Nothing is carried out.
     func prepare(_ command: String) {
         for part in Self.split(command) where ready[part] == nil && Self.quick(part) == nil {
@@ -185,24 +191,62 @@ final class Brain {
         return words(value).allSatisfy(have.contains)
     }
 
+    /// Each reply starts fresh. In one long conversation the small model kept repeating its earlier answers.
+    /// The last exchange is only passed on when the new words lean on it, like "why?" or "tell me more".
     func chat(_ text: String) async -> String {
-        for attempt in 0..<2 {
-            do { return try await talk.respond(to: text).content }
-            catch LanguageModelSession.GenerationError.exceededContextWindowSize where attempt == 0 {
-                talk = LanguageModelSession(instructions: Self.persona)   // Conversation got too long.
-            } catch LanguageModelSession.GenerationError.guardrailViolation {
-                return "I'm afraid I can't help with that one."
-            } catch { break }
-        }
-        return Self.problem ?? "Sorry, I lost my train of thought. Could you say that again?"
+        let long = text.range(of: #"(?i)\b(recipe|poem|story|song|essay|rap|speech|steps?|in detail|cook|homework)\b"#, options: .regularExpression) != nil
+        let leans = text.split(separator: " ").count <= 3 && text.range(of: #"(?i)^\W*(why|how|really|and|more|go on|continue|what|who|when|where|yes|no|ok)\b"#, options: .regularExpression) != nil
+            || text.range(of: #"(?i)\b(it|that|this|those|these|they|them|he|she|him|her|another|again|more|else|instead)\b"#, options: .regularExpression) != nil
+        let prompt = leans && !lastExchange.isEmpty ? "Just before this:\n\(lastExchange.suffix(700))\n\nNow they say: \(text)" : text
+        do {
+            let rules = Self.persona + (long ? " This time a longer answer is fine, still in plain spoken sentences." : "")
+            var r = ""
+            for attempt in 0..<4 {
+                // Shown its last answer, the small model tends to copy it. Then ask the original question afresh.
+                let again = "\(subject.isEmpty ? text : subject)\nYou have already said this, so say something completely different: \(said.last?.prefix(60) ?? "")"
+                r = try await LanguageModelSession(instructions: rules).respond(to: attempt == 0 ? prompt : attempt == 3 ? (subject.isEmpty ? text : subject) : again,
+                                                                               options: GenerationOptions(temperature: attempt == 0 ? nil : 1.3)).content
+                r = Self.spoken(r.replacingOccurrences(of: #"^\s*Jarvis:\s*"#, with: "", options: .regularExpression), sentences: long ? 14 : 4)
+                if !leans || !said.contains(where: { Self.alike($0, r) }) { break }
+            }
+            if !leans { subject = text }
+            said = Array((said + [r]).suffix(4))
+            return r
+        } catch LanguageModelSession.GenerationError.guardrailViolation {
+            return "I'm afraid I can't help with that one."
+        } catch { return Self.problem ?? "Sorry, I lost my train of thought. Could you say that again?" }
+    }
+    /// Lists and markdown sound wrong aloud, and long answers take too long.
+    static func spoken(_ s: String, sentences: Int) -> String {
+        var t = s.replacingOccurrences(of: #"(?m)^\s*(?:[-*•]|\d+[.)]|#+)\s+"#, with: "", options: .regularExpression).replacingOccurrences(of: #"\*+|`"#, with: "", options: .regularExpression)
+        t = t.split(separator: "\n").map { l in let x = l.trimmingCharacters(in: .whitespaces); return x.isEmpty || ".!?:,;".contains(x.last!) ? x : x + "," }.filter { !$0.isEmpty }.joined(separator: " ")
+        var out: [String] = []
+        t.enumerateSubstrings(in: t.startIndex..., options: .bySentences) { x, _, _, _ in if let x, out.count < sentences { out.append(x) } }
+        let r = out.joined().trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+        return r.isEmpty ? t : r
     }
 
     /// Answers from a reference text. The text only ever shapes the spoken answer, never an action.
     func answer(_ question: String, from source: String) async -> String? {
-        let s = LanguageModelSession(instructions: "Answer the question in one or two short spoken sentences, using only the reference text. If the text doesn't contain the answer, reply with exactly NONE.")
+        let s = LanguageModelSession(instructions: "Answer the question in one or two full, short spoken sentences, using only the reference text. If the text doesn't directly say the answer, reply with exactly NONE.")
         guard let r = try? await s.respond(to: "Reference text:\n\(source.prefix(5000))\n\nQuestion: \(question)").content,
-              !r.contains("NONE") else { return nil }
+              !r.contains("NONE"), Self.backed(r, question, source) else { return nil }
         return r
+    }
+
+    /// "Who discovered gravity?" needs a sentence that says so. A text about gravity that merely mentions Einstein isn't enough.
+    static func backed(_ answer: String, _ question: String, _ source: String) -> Bool {
+        guard let r = question.range(of: #"(?i)\bwho (?:first )?(\p{L}+)(?=ed\b)|\bwho (?:first )?(?:wrote|built|won|made|found)\b"#, options: .regularExpression) else { return true }
+        let verb = question[r].split(separator: " ").last!.lowercased()
+        let stems = ["wrote": "writ|wrote|author", "built": "buil", "won": "w[io]n", "made": "ma[dk]e|creat", "found": "found|discover"][verb] ?? NSRegularExpression.escapedPattern(for: String(verb.prefix(6)))
+        let asked = question.lowercased()
+        let names = answer.split { !$0.isLetter }.filter { $0.first!.isUppercase && $0.count > 2 && !asked.contains($0.lowercased()) && !["The", "She", "His", "Her", "They", "This", "That", "And"].contains($0) }.map(String.init)
+        guard !names.isEmpty else { return false }
+        var ok = false
+        source.enumerateSubstrings(in: source.startIndex..., options: .bySentences) { s, _, _, stop in
+            if let s, s.range(of: "(?i)\\b(?:\(stems))", options: .regularExpression) != nil, names.contains(where: s.contains) { ok = true; stop = true }
+        }
+        return ok
     }
 
     private static func clean(_ s: String) -> String {

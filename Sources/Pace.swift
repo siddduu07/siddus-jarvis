@@ -9,7 +9,7 @@ enum Pace {
         func has(_ p: String) -> Bool { said.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
         if has(#"\b(and|or|to|the|a|an|for|of|in|at|on|with|my|is|by|from|about|that|saying|called|named|it's|um|uh|then|but|set|make|change)\W*$"#) { return 2.4 }
         if has(#"^\W*(yes|yeah|yep|no|nope|stop|cancel|snooze|thank you|thanks|that's all|goodbye|bye|brightness|the brightness|volume|the volume)( please| jarvis)?\W*$"#) { return 0.6 }
-        if building { return has(#"^\W*(you choose|you decide|skip|undo|i'm done|done|surprise me)\W*$"#) ? 0.7 : 1.8 }   // Descriptions come with pauses.
+        if building, !Builder.asks(said) { return has(#"^\W*(you choose|you decide|skip|undo|i'm done|done|surprise me)\W*$"#) ? 0.7 : 1.8 }   // Descriptions come with pauses.
         guard let action = Brain.quick(said)?.action else { return 2.0 }
         if action == .adjust, has(#"\d\W*$"#) { return 1.4 }   // "Change it to 8"... "30".
         switch action {

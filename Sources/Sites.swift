@@ -5,7 +5,7 @@ import FoundationModels
 /// so a page always works and never contains code written by the model.
 struct Site: Codable {
     struct Item: Codable { var title: String; var text: String }
-    struct Section: Codable { var title: String; var intro: String; var layout: String; var items: [Item] }
+    struct Section: Codable { var title: String; var intro: String; var layout: String; var items: [Item]; var photos: [Photo]? = nil; var extra: Extra? = nil; var button: Link? = nil }
     var slug: String
     var name: String
     var headline: String
@@ -19,6 +19,9 @@ struct Site: Codable {
     var hero: String?      // How the top is arranged: split, center or big.
     var size: Double?      // Of the lettering, 1 being normal.
     var corners: Int?
+    var cover: Photo? = nil
+    var links: [Link]? = nil     // Social media.
+    var buttons: [Link]? = nil   // Extra ones at the top.
 
     static let colors = ["red": 4, "orange": 24, "yellow": 44, "gold": 42, "green": 150, "teal": 178, "blue": 217, "navy": 225, "purple": 268, "violet": 262, "pink": 334, "brown": 20, "black": 0, "white": 0, "grey": 0, "gray": 0]
     static let styles = ["elegant", "bold", "playful", "simple", "technical"]
@@ -149,7 +152,10 @@ enum Sites {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
     }
 
-    static func html(_ s: Site) -> String {
+    static func html(_ site: Site) -> String {
+        var s = site
+        s.buttons = site.buttons?.compactMap { Extras.resolve($0, site) }
+        for i in s.sections.indices { s.sections[i].button = Extras.resolve(s.sections[i].button, site) }
         let hue = Site.colors[s.color] ?? 217, plain = ["black", "white", "grey", "gray"].contains(s.color)
         let e = escape
         let sat = plain ? 0 : s.color == "brown" ? 38 : s.color == "navy" ? 60 : 68
@@ -178,10 +184,11 @@ enum Sites {
             case "questions": items = "<div class=\"questions\">" + x.items.map { "<details><summary>\(e($0.title))</summary><p>\(e($0.text))</p></details>" }.joined() + "</div>"
             default: items = "<div class=\"cards\">" + x.items.map { "<article><h3>\(e($0.title))</h3><p>\(e($0.text))</p></article>" }.joined() + "</div>"
             } }
-            return "<section id=\"\(id)\"><div class=\"wrap\"><header><h2>\(e(x.title))</h2>\(x.intro.isEmpty ? "" : "<p>\(e(x.intro))</p>")</header>\(items)</div></section>"
+            return "<section id=\"\(id)\"><div class=\"wrap\"><header><h2>\(e(x.title))</h2>\(x.intro.isEmpty ? "" : "<p>\(e(x.intro))</p>")</header>\(items)\(Extras.html(x))</div></section>"
         }.joined(separator: "\n")
-        let contact = s.contact.isEmpty ? "" : "<section id=\"contact\"><div class=\"wrap\"><header><h2>Get in touch</h2></header><p class=\"contact\">" +
-            s.contact.map { "<a href=\"\($0.contains("@") ? "mailto:" : "tel:")\(e($0.filter { !$0.isWhitespace }))\">\(e($0))</a>" }.joined(separator: "<br>") + "</p></div></section>"
+        let links = s.links ?? []
+        let contact = s.contact.isEmpty && links.isEmpty ? "" : "<section id=\"contact\"><div class=\"wrap\"><header><h2>Get in touch</h2></header><p class=\"contact\">" +
+            s.contact.map { "<a href=\"\($0.contains("@") ? "mailto:" : "tel:")\(e($0.filter { !$0.isWhitespace }))\">\(e($0))</a>" }.joined(separator: "<br>") + "</p>" + (links.isEmpty ? "" : "<p class=\"social\">" + links.map { "<a href=\"\(e($0.url))\">\(e($0.name))</a>" }.joined() + "</p>") + "</div></section>"
         // A quiet line pattern, different for every site.
         let seed = Double(s.slug.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) % 9973 })
         let art = (0..<14).map { i -> String in
@@ -201,7 +208,7 @@ enum Sites {
         <title>\(e(s.name))</title>
         <meta name="description" content="\(e(s.intro))">
         <style>
-        :root{\(tones);color-scheme:\(s.dark ? "dark" : "light")}
+        :root{\(tones);--r:\(look.radius)px;color-scheme:\(s.dark ? "dark" : "light")}
         *{box-sizing:border-box}
         html{scroll-behavior:smooth;scroll-padding-top:5rem}
         body{margin:0;background:var(--bg);color:var(--ink);font:\(String(format: "%.3f", 1.0625 * (1 + (size - 1) * 0.5)))rem/1.65 \(look.body);overflow-wrap:break-word}
@@ -245,15 +252,16 @@ enum Sites {
         summary{cursor:pointer;font-weight:600;font-size:1.12rem}
         details p{margin-top:.7rem}
         .contact{font-size:1.3rem;margin:0}
+        \(Extras.css)
         footer{padding-block:2.2rem;color:var(--soft);font-size:.95rem}
-        @media(max-width:46rem){.hero .wrap{grid-template-columns:1fr}.art{display:none}.top{position:static}.list li{grid-template-columns:1fr}}
+        @media(max-width:46rem){.hero .wrap{grid-template-columns:1fr}.art{display:none}.photos{grid-template-columns:1fr 1fr}.map{height:20rem}.top{position:static}.list li{grid-template-columns:1fr}}
         @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
         </style>
         </head>
         <body>
         <div class="top"><div class="wrap"><a class="brand" href="#top">\(e(s.name))</a><nav>\(nav)</nav></div></div>
         <main id="top">
-        <div class="hero \(hero)"><div class="wrap"><div><h1>\(e(s.headline))</h1><p>\(e(s.intro))</p>\(ids.isEmpty && s.contact.isEmpty ? "" : "<a class=\"button\" href=\"#\(s.contact.isEmpty ? ids[0] : "contact")\">\(s.contact.isEmpty ? "See more" : "Get in touch")</a>")</div><svg class="art" viewBox="0 0 600 440" aria-hidden="true">\(art)</svg></div></div>
+        <div class="hero \(hero)"><div class="wrap"><div><h1>\(e(s.headline))</h1><p>\(e(s.intro))</p><div class="actions">\(ids.isEmpty && s.contact.isEmpty ? "" : "<a class=\"button\" href=\"#\(s.contact.isEmpty ? ids[0] : "contact")\">\(s.contact.isEmpty ? "See more" : "Get in touch")</a>")\((s.buttons ?? []).map { Extras.button($0, plain: true) }.joined())</div></div>\(s.cover.map { "<img class=\"cover\" src=\"images/\(e($0.file))\" alt=\"\(e($0.alt))\">" } ?? "<svg class=\"art\" viewBox=\"0 0 600 440\" aria-hidden=\"true\">\(art)</svg>")</div></div>
         \(body)
         \(contact)
         </main>
@@ -325,6 +333,10 @@ enum GitHub {
             } else {
                 try fm.createDirectory(at: to, withIntermediateDirectories: true)
                 try Sites.html(site).write(to: to.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+                let pics = to.appendingPathComponent("images")
+                if fm.fileExists(atPath: pics.path) { try fm.removeItem(at: pics) }   // In the temporary copy: photos no longer used.
+                if !site.photos.isEmpty { try fm.createDirectory(at: pics, withIntermediateDirectories: true) }
+                for p in site.photos { try fm.copyItem(at: Extras.folder(site.slug).appendingPathComponent(p.file), to: pics.appendingPathComponent(p.file)) }
             }
             try "".write(to: dir.appendingPathComponent(".nojekyll"), atomically: true, encoding: .utf8)
             try index(dir).write(to: dir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)

@@ -11,16 +11,20 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
     @Published private(set) var stage: Stage? { didSet { Pace.building = stage != nil } }
     @Published private(set) var question = ""
     @Published private(set) var doing = ""
-    @Published private(set) var site = Builder.blank
+    @Published var site = Builder.blank
     /// Sends something typed in the window, as if it had been said.
     var onType: ((String) -> Void)?
     var showsWindow = true   // Off in tests.
+    var pickPhotos: (Bool) async -> [URL] = { await Extras.choose($0) }
+    /// Takes the detail just asked for, such as where a map should point. Nil when the reply was about something else.
+    var waiting: ((String) async -> String?)?
+    func show(part i: Int?, id: String? = nil) { draw(focus: id ?? i.map { "part-\($0 + 1)" }) }
     var active: Bool { stage != nil }
     private(set) var about = "", notes: [String] = [], named = false, styled = false, wanted: [String] = []
     private var history: [Site] = []
     private var opening: Task<Void, Never>?   // Writes the top of the page while the next question is being asked.
     private var window: NSWindow?
-    private lazy var web: WKWebView = { let w = WKWebView(); w.navigationDelegate = self; return w }()
+    private lazy var web: WKWebView = { let c = WKWebViewConfiguration(); c.setURLSchemeHandler(PhotoServer(), forURLScheme: PhotoServer.scheme); let w = WKWebView(frame: .zero, configuration: c); w.navigationDelegate = self; return w }()
     private var loaded = false, shown = (style: "", body: ""), lastDraw = Date.distantPast
 
     static let missing = "Tell me what to write here."
@@ -31,7 +35,7 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
     func start(_ said: String) -> Outcome {
         if active { save() }
         opening?.cancel()
-        site = Self.blank; history = []; notes = [said]; wanted = []; about = Self.topic(said) ?? ""
+        site = Self.blank; waiting = nil; history = []; notes = [said]; wanted = []; about = Self.topic(said) ?? ""
         named = false; styled = Sites.applyLook(said.lowercased(), to: &site)
         site.contact = Sites.contacts(said)
         if let n = Sites.spokenName(said) { site.name = n; named = true }
@@ -43,8 +47,8 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
 
     /// Goes back to a finished site to change it.
     func resume(_ s: Site) {
-        site = s; history = []; about = s.name + ". " + s.intro; notes = [about] + s.sections.flatMap { [$0.title, $0.intro] + $0.items.map(\.text) }; named = true; styled = true
-        stage = .edit; question = "What would you like to change?"
+        site = s; waiting = nil; history = []; about = s.name + ". " + s.intro; notes = [about] + s.sections.flatMap { [$0.title, $0.intro] + $0.items.map(\.text) }; named = true; styled = true
+        stage = .edit; question = "What would you like to change?"; touched = Date()
         show(); draw()
     }
 
@@ -63,6 +67,13 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
     func hear(_ raw: String) async -> Outcome? {
         guard let stage else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A question is never an answer or something to put on the page.
+        if Self.asks(text) { return nil }
+        if let w = waiting {
+            waiting = nil
+            let before = site
+            if let r = await w(text) { history.append(before); touched = Date(); save(); draw(); return Outcome(r) }
+        }
         let quick = Brain.quick(text)?.action
         if quick == .publish_site { save(); return nil }
         if quick == .make_site, stage == .edit { return start(text) }
@@ -227,11 +238,12 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
         }
         var need: [String] = []
         for t in wanted where active {
+            if let k = Extras.kind(t) { _ = addExtra(k, t, ask: false); if let s = site.sections.last, Extras.isEmpty(s) { need.append(Extras.need(k)) }; continue }
             if Self.words(t, "contact|get in touch|reach (?:us|me)|email|phone") { if site.contact.isEmpty { need.append("your email or phone number") }; continue }
             if await !add(t, request: "Write this section.") { need.append(t.lowercased()) }
         }
         guard active else { return Outcome("I've stopped building.") }
-        stage = .edit; question = "What would you like to change?"; doing = ""
+        stage = .edit; question = "What would you like to change?"; doing = ""; touched = Date()
         save(); draw()
         let ask = need.isEmpty ? "" : " I didn't want to make up \(need.formatted(.list(type: .and))), so tell me, or say you choose."
         return Outcome("\(site.name) is on your screen.\(ask) I wrote the words, so check they're true. Tell me what to change, and say I'm done when you're happy.")
@@ -296,9 +308,65 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
 
     // MARK: Changing it
 
-    private static let change = #"^\W*(?:(?:please|ok|okay|now|and|then|actually|also|no|can you|could you|jarvis|i want you to) )*(?:make|change|put|write|rewrite|say|use|give|add|remove|delete|move|swap|turn|set|mention|include|talk|replace|shorten|fix|take|get rid|rename|call|more|less|i (?:want|need|don'?t|would|like)|i'd|it (?:should|needs|must|looks|is too)|it's too|the .*(?:should|needs|must|is too|are too|to)\b|too )"#
+    private static let change = #"^\W*(?:(?:please|ok|okay|now|and|then|actually|also|no|can you|could you|jarvis|i want you to) )*(?:make|change|put|write|rewrite|say|use|give|add|remove|delete|move|swap|turn|set|mention|include|insert|embed|attach|upload|place|show|talk|replace|shorten|fix|take|get rid|rename|call|more|less|i (?:want|need|don'?t|would|like)|i'd|it (?:should|needs|must|looks|is too)|it's too|the .*(?:should|needs|must|is too|are too|to)\b|too )"#
 
-    private func edit(_ text: String, quick: Action?) async -> Outcome? {
+    private static let pageWords = "web ?site|site|page|headline|heading|title|sections?|intro|introduction|opening line|first line|\(Extras.words)|background|font|colou?rs?|corners|layout|design|contact details"
+    private static let lead = #"^\W*(?:(?:um|uh|so|well|ok|okay|hey|hi|hello|now|and|but|also|then|yes|yeah|no|oh|please|jarvis|by the way|actually|wait|one more thing|i have a question|quick question)[\s,.]+)*"#
+    /// A question or a request to be told something. Asking for a change ("can you make it blue?") isn't one.
+    nonisolated static func asks(_ said: String) -> Bool {
+        let s = said.replacingOccurrences(of: "\u{2019}", with: "'")
+        func m(_ p: String) -> Bool { s.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
+        let request = #"(?:(?:can|could|would|will) (?:you|we)|why don't (?:you|we)|should we|is it possible to|do you think you can) (?:please |also |just |now |maybe )*"#
+        if m(lead + request + #"(?:make|change|put|write|rewrite|say|use|add|remove|delete|move|swap|turn|set|mention|include|replace|shorten|fix|rename|get rid|try|have|insert|embed|attach|upload|place|show)\b"#) {
+            return !m("\\b(?:\(pageWords)|it|this|that|everything|darker|lighter|bigger|smaller|\(Site.colors.keys.joined(separator: "|")))\\b") && !m(#"\b(?:add|include|insert|embed|mention|attach|upload)\b"#)
+        }
+        if m(lead + "(?:how|what) (?:about|if)\\b"), m("\\b(?:\(pageWords)|dark|light|darker|lighter|bigger|smaller|\(Site.colors.keys.joined(separator: "|")))\\b") { return false }
+        if m(lead + #"(?:who|whom|whose|what|when|where|why|how|which)(?:'s|'re|'d|'ll)?\b"#) { return true }
+        if m(lead + #"(?:is|are|am|was|were|do|does|did|can|could|would|will|should|shall|has|have|may|might)(?:n't)? (?:i|you|we|he|she|it|they|there|this|that|the|a|an|my|your|our|his|her|any|anyone|someone|people|\p{L}+)\b"#), !m(lead + #"(?:is|are|was) (?:for|about)\b|"# + String(lead.dropFirst(0)) + #"(?:do|have) (?:it|a|an|the|some)\b"#) { return true }
+        if m(lead + "(?:" + request + ")?" + #"(?:write (?:me )?(?:a|an) (?:\S+ )?(?:poem|story|song|essay|joke|letter|speech|rap)|tell me|explain|define|translate|calculate|solve|search|google|look up|find out|let me know|teach me|help me|sing|recommend|suggest|i (?:want|need|would like) to (?:know|ask|learn|find out)|i(?:'d like| wonder| was wondering|'m wondering)(?: to (?:know|ask))?\b|do you know|any idea)\b"#) { return !m(#"\bi(?:'d like| would like)\b(?! to (?:know|ask|learn))"#) }
+        if m(lead + #"(?:give|show|send|get|find) me\b"#) { return m(#"\b(?:photos?|pictures?|images?|videos?) (?:of|about)\b"#) || !m("\\b(?:\(pageWords))\\b") }
+        // "I have a fever, what should I do", "my phone is slow how do I fix it"
+        if m(#"\b(?:what|how|where|when|why|who|which)(?: \S+)? (?:should|do|can|could|would|did|must) (?:i|you|we)\b|\b(?:what|how) to do\b|\b(?:is|are|do|does|can|could) (?:it|that|this|you|i|they) .{0,40}\?\W*$"#) { return true }
+        return m(#"\?\W*$"#)
+    }
+
+    private var touched = Date.distantPast
+    /// Whether something said while a finished page is open is meant for that page. When unsure, it isn't.
+    func meant(_ text: String, quick: Action? = nil) async -> Bool {
+        if Self.asks(text) { return false }
+        let text = Self.plain(text)
+        func has(_ p: String) -> Bool { Self.words(text, p) }
+        if has("alarms?|timers?|reminders?|volume|brightness|files?|folder|calendar|battery|wi-?fi|bluetooth"), !Self.has(text, Self.lead + #"(?:we|our|customers|guests|visitors)\b"#) { return false }
+        if quick == .edit_site || !Sites.contacts(Self.spelled(text)).isEmpty { return true }
+        let wanted = Self.has(text, Self.change), named = part(text) != nil || site.sections.contains { s in s.items.contains { $0.title.count > 2 && Self.words(text, NSRegularExpression.escapedPattern(for: $0.title)) } }
+        if wanted {
+            if named || has(Self.pageWords) { return true }
+            var copy = site
+            if Sites.applyLook(text.lowercased(), to: &copy) { return true }
+            if Self.has(text, Self.lead + #"(?:(?:can|could) you )?(?:please )?(?:add|insert|embed|remove|delete|move|swap|mention|include|rewrite|shorten|replace|rename|(?:make|change|write) (?:it|this|that|everything|all)|(?:call|name) it)\b"#) || has("bigger|smaller|larger|shorter|longer|darker|lighter|friendlier|funnier|simpler|more (?:personal|formal|professional|fun|playful|serious|modern|elegant)") { return true }
+        }
+        let recent = Date().timeIntervalSince(touched) < 600
+        // "We open at 7", "our coffee is from Ilam": the owner describing what the page is about.
+        let telling = Self.has(text, Self.lead + #"(?:we|we're|we've|our|it|it's|the|they|you can|people|customers|there(?:'s| is| are)|i|i'm|i've|my|(?:all|every|each|most|some)(?: of)? (?:our|the))\b"#)
+            && !Self.has(text, Self.lead + #"it(?:'s| is| was) (?:\S+ )?(?:raining|snowing|cold|hot|warm|sunny|windy|late|early|dark outside|\S+ outside)\b"#)
+        guard wanted || telling, recent || named || has(Self.pageWords) else { return false }
+        return await belongs(text)
+    }
+    private func belongs(_ text: String) async -> Bool {
+        let kinds = ["about the business or subject of the website", "about the speaker's own life, feelings or health", "a general remark, chat or request for help"]
+        let c = try? await LanguageModelSession(instructions: "Someone is making a website with a voice assistant and sometimes talks about other things in between. Sort what they said.")
+            .respond(to: "The website is about: \(site.name). \(site.intro.prefix(160))\nIts sections: \(site.sections.map(\.title).joined(separator: ", "))\n\nThey said: \(text)",
+                     schema: GenerationSchema(root: Sites.object("Sort", [("kind", "what it is", DynamicGenerationSchema(name: "Kind", anyOf: kinds))]), dependencies: []), options: GenerationOptions(sampling: .greedy)).content
+        return (try? c?.value(String.self, forProperty: "kind")) == kinds[0]
+    }
+    /// Asked again after something else came in between.
+    var openQuestion: String? { stage == nil || stage == .edit ? nil : question }
+
+    /// "How about a dark background?" -> "make it a dark background".
+    private static func plain(_ s: String) -> String { s.replacingOccurrences(of: lead + "(?:how|what) (?:about|if) (?:(?:we|you) )?(?:(?:make|made|making|try|tried|trying) (?:it )?)?", with: "make it ", options: [.regularExpression, .caseInsensitive]) }
+
+    private func edit(_ raw: String, quick: Action?) async -> Outcome? {
+        let text = Self.plain(raw)
         func has(_ p: String) -> Bool { Self.words(text, p) }
         if Self.has(text, #"^\W*(?:(?:ok|okay|yes|yeah|no|thanks|thank you)\W+)*(?:i'?m (?:done|happy|finished)|i am (?:done|happy|finished)|done|finished|that'?s (?:it|all|perfect|great|good|enough)|(?:it )?looks (?:good|great|perfect)|perfect|no(?: more)?(?: changes)?|nothing(?: else)?|save it|finish(?: it)?|close it)(?: (?:now|with it|thanks|thank you|jarvis))*\W*$"#) { return finish() }
         if Self.has(text, #"^\W*(?:(?:no|please|jarvis|actually|ok|okay|can you)\W+)*(?:undo\b|(?:change|put|turn) (?:it|that) back|go back|back to (?:how|the way))"#) || has("the way it was|how it was before") {
@@ -311,11 +379,10 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
             for i in blanks where active { site.sections[i].intro = ""; await write(i, "Write a general example for the owner to replace."); if site.sections.indices.contains(i), site.sections[i].items.isEmpty { site.sections[i].intro = Self.missing } }
             save(); draw(); return Outcome("I've written examples there. Change them to what's true before anyone sees it.")
         }
-        let mine: [Action] = [.edit_site, .adjust, .change_time, .dark_mode, .trash_file, .make_site]
+        let mine: [Action] = [.chat, .edit_site, .adjust, .change_time, .dark_mode, .trash_file, .make_site]
         if let quick, !mine.contains(quick), !(quick == .brightness && !has("screen|brightness|display")) { return nil }
-        if quick == nil, Self.has(text, #"^\W*(?:who|what|when|where|why|how|is|are|do|does|did|search|open|play|tell me|remind|message|email|call (?!it))\b"#) { return nil }
-        let wanted = Self.has(text, Self.change), statement = Self.has(text, #"^\W*(?:we|our|i|my|it|they|the|you can|people|customers)\b"#)
-        guard wanted || statement || !Sites.contacts(Self.spelled(text)).isEmpty else { return nil }
+        guard await meant(text, quick: quick) else { return nil }
+        touched = Date()
         let before = site
         notes.append(text)
         let done = await apply(text)
@@ -326,15 +393,16 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
     }
 
     /// "sam at example dot com", as speech is written down.
-    private static func spelled(_ s: String) -> String {
+    static func spelled(_ s: String) -> String {
         guard has(s, #"e-?mail|\bdot com\b"#) else { return s }
         return s.replacingOccurrences(of: #"(?i)\s+dot\s+"#, with: ".", options: .regularExpression).replacingOccurrences(of: #"(?i)(\S+)\s+at\s+(\S+\.\S+)"#, with: "$1@$2", options: .regularExpression)
     }
 
     private func apply(_ text: String) async -> String {
+        if let r = await extras(text) { return r }
         func m(_ p: String) -> [String]? { Sites.match(text, "(?:(?:actually|also|no|jarvis) )*(?:\(p))") }
         let found = Sites.contacts(Self.spelled(text))
-        if !found.isEmpty { for c in found where !site.contact.contains(c) { site.contact.append(c) }; draw(focus: "contact"); return "I've added that as your contact." }
+        if !found.isEmpty { for c in found where !site.contact.contains(c) { site.contact.append(c) }; if found[0].contains("@"), let r = fill("form", found[0]) { return r }; draw(focus: "contact"); return "I've added that as your contact." }
         // Exact words.
         if let x = m("(?:change|set|make|the|rename|i want) ?(?:the |my |its )?(?:web ?site(?:'s)? |site(?:'s)? |page(?:'s)? |main )?(title|name|headline|heading|site|web ?site)(?: (?:of|on|for) (?:the |my )?(?:web ?site|site|page))? (?:should )?(?:to |into |be |say |to say |as )+(.+)") , !Self.has(x[2], "^\\W*(?:(?:be|a|bit|little|much|more|and|the|very|bigger|smaller|larger|darker|lighter|shorter|longer|funnier|cent(?:er|re)(?:ed)?|dark|light|\(Site.colors.keys.joined(separator: "|")))\\W*)+$") {
             let t = x[2].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
@@ -372,10 +440,11 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
         if !about, Self.has(text, Self.change), look(text) { return "How's that?" }
         // The words themselves.
         if Self.words(text, "headline|heading|intro|introduction|opening line|top of the page|first line") { await rewriteOpening(text); return "I've rewritten the top." }
+        if let i, site.sections[i].extra != nil { return "That part has no writing of mine. You can add to it, move it or remove it." }
         if let i { await write(i, text); return "I've rewritten \(site.sections[i].title). How's that?" }
         if Self.words(text, "everything|all|whole|text|wording|words|it|website|site|page|more|less|too"), !Self.has(text, #"^\W*(?:we|our|my)\b"#) {
             await rewriteOpening(text)
-            for i in site.sections.indices where active { await write(i, text) }
+            for i in site.sections.indices where active && site.sections[i].extra == nil { await write(i, text) }
             return "I've rewritten the page. Say undo if you liked it better before."
         }
         // A new fact: put it where it belongs.
@@ -398,24 +467,24 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
         return scores.firstIndex(of: best)
     }
     private func home(for fact: String) async -> Int? {
-        let titles = site.sections.map(\.title)
+        let titles = site.sections.filter { $0.extra == nil }.map(\.title)
         guard Set(titles).count == titles.count, !titles.isEmpty else { return nil }
         let c = await reply(Sites.object("Place", [("section", "where it fits best", DynamicGenerationSchema(name: "Which", anyOf: titles + ["the opening"]))]), "The owner of a website said: \(fact)\nWhich section should mention it?")
-        return (try? c?.value(String.self, forProperty: "section")).flatMap { titles.firstIndex(of: $0) }
+        return (try? c?.value(String.self, forProperty: "section")).flatMap { site.sections.map(\.title).firstIndex(of: $0) }
     }
 
     // MARK: Saving
 
     /// What gets saved: never the parts still waiting for the owner's words.
-    var finished: Site { var s = site; s.sections.removeAll { $0.intro == Self.missing }; return s }
+    var finished: Site { var s = site; s.sections.removeAll { Extras.isEmpty($0) }; return s }
     private func save() {
         guard stage == .edit || !site.sections.isEmpty else { return }
         if site.slug.isEmpty { site.slug = Sites.freeSlug(site.name) }
         do { try Sites.save(finished) } catch { NSLog("Jarvis: couldn't save the site: %@", "\(error)") }
     }
     private func finish() -> Outcome {
-        let empty = site.sections.filter { $0.intro == Self.missing }.map(\.title)
-        site = finished; save(); stage = nil; question = ""; doing = ""; draw()
+        let empty = site.sections.filter { Extras.isEmpty($0) }.map(\.title)
+        site = finished; save(); Extras.tidy(site); waiting = nil; stage = nil; question = ""; doing = ""; draw()
         let done = "\(site.name) is saved in your Sites folder." + (empty.isEmpty ? "" : " I left out \(empty.formatted(.list(type: .and))), because it had nothing in it.") + " Say change my website to carry on later."
         guard GitHub.connected else { return Outcome(done) }
         let s = site
@@ -439,7 +508,7 @@ final class Builder: NSObject, ObservableObject, NSWindowDelegate, WKNavigationD
 
     private func draw(focus: String? = nil) {
         lastDraw = Date()
-        let page = Sites.html(site)
+        let page = Sites.html(site).replacingOccurrences(of: "src=\"images/", with: "src=\"\(PhotoServer.scheme)://\(site.slug.isEmpty ? "none" : site.slug)/")
         func between(_ a: String, _ b: String) -> String { page.range(of: a).flatMap { x in page.range(of: b, range: x.upperBound..<page.endIndex).map { String(page[x.upperBound..<$0.lowerBound]) } } ?? "" }
         let style = between("<style>", "</style>") + "body,.top,.hero,article{transition:background-color .7s,color .7s,border-color .7s}", body = between("<body>", "</body>")
         guard showsWindow else { return }
@@ -485,7 +554,7 @@ struct BuilderView: View {
                         .font(.title3.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                 }
                 if builder.active {
-                    TextField(builder.stage == .edit ? "Say it or type it: \u{201C}make it darker\u{201D}, \u{201C}add a section about our team\u{201D}, \u{201C}undo\u{201D}" : "Say it or type it. \u{201C}You choose\u{201D} works too.", text: $typed)
+                    TextField(builder.stage == .edit ? "Say it or type it: \u{201C}make it darker\u{201D}, \u{201C}add a photo\u{201D}, \u{201C}add a contact form\u{201D}, \u{201C}undo\u{201D}" : "Say it or type it. \u{201C}You choose\u{201D} works too.", text: $typed)
                         .textFieldStyle(.roundedBorder).controlSize(.large)
                         .onSubmit { let t = typed; typed = ""; if !t.trimmingCharacters(in: .whitespaces).isEmpty { builder.onType?(t) } }
                 }

@@ -35,7 +35,7 @@ final class Assistant: ObservableObject {
         actions.alarms.load()
         listener.onWake = { [weak self] in self?.called = true; self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
         listener.onCalled = { [weak self] in self?.called = true; self?.answerCall() }
-        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; if !self.actions.builder.active { self.brain.prepare($0) } } }
+        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; if !self.actions.builder.active || Builder.asks($0) { self.brain.prepare($0) } } }
         listener.onPartial = { [weak self] in self?.hearing = $0 }
         listener.onCommand = { [weak self] in self?.heard($0, $1) }
         listener.onTimeout = { [weak self] in
@@ -214,6 +214,7 @@ final class Assistant: ObservableObject {
             Task { try? await Task.sleep(for: .seconds(4)); startVoiceSetup() }
             return ("Read each line in my window after the sound.", false)
         }
+        let building = actions.builder.openQuestion != nil
         do {
             var replies: [String] = []
             for part in Brain.split(text) {
@@ -222,7 +223,8 @@ final class Assistant: ObservableObject {
                 if let c = o.confirm { pending = c; break }
                 if let f = o.follow { expecting = f; break }
             }
-            let r = replies.joined(separator: " ")
+            var r = replies.joined(separator: " ")
+            if building, pending == nil, expecting == nil, let q = actions.builder.openQuestion { r += " Now, back to your website. " + q }
             brain.remember(user: text, reply: r)
             return (r, pending != nil || expecting != nil || actions.builder.active)
         } catch {

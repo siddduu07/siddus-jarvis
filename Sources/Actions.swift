@@ -370,7 +370,15 @@ final class Actions {
     }
 
     private func lookup(_ topic: String, question: String) async -> Outcome {
+        // Someone asking what they should do wants advice, not a line from an encyclopedia.
+        if question.range(of: #"(?i)\b(what (?:should|can|do) i|should i|how (?:do|can|should) i|i have an? |i am |i'm |my \p{L}+ (?:hurts?|is|are)|recommend|suggest|advice|recipe)\b"#, options: .regularExpression) != nil,
+           question.range(of: #"(?i)\b(price|cost|buy|news|latest|today|score|near me|tickets?)\b"#, options: .regularExpression) == nil { return Outcome(await brain.chat(question)) }
         if let a = await findAnswer(topic, question: question) { return Outcome(a) }
+        // Advice and explanations don't go out of date, so talk it through instead of only opening a page.
+        if question.range(of: #"(?i)\b(how (?:do|does|did|can|should|to)|why|should i|what should|best|recommend|suggest|advice|difference between|explain|recipe|ways to|help me)\b"#, options: .regularExpression) != nil,
+           question.range(of: #"(?i)\b(price|cost|buy|news|latest|today|now|current|score|near me|tickets?|president|minister)\b"#, options: .regularExpression) == nil {
+            return Outcome("I couldn't look that up for certain, but here's what I know. " + (await brain.chat(question)))
+        }
         return open("https://www.google.com/search", query: ["q": question], say: "I couldn't find a sure answer to read out, so I've opened the search results for you.")
     }
 
