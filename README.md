@@ -19,7 +19,7 @@ It is free and needs no account or API key. Speech recognition and the AI model 
 - **Questions:** "Who was Marie Curie?", "What time is it in Tokyo?", "What's 15 percent of 240?"
 - **Nepal:** "What's today's Nepali date?", "What is 10 Baisakh 2060 in English?", "When is Holi?", "What's the next Nepali festival?", "What time is it in Nepal?", "How much is 100 dollars in Nepali rupees?"
 - **Mac settings:** volume, brightness, Wi-Fi, Bluetooth, Night Shift, dark mode, "Open display settings", screenshots, lock, sleep, restart. Follow up with "lower it more", "again" or "a bit higher"
-- **Websites, built with you:** say "Make a website". Jarvis asks what it's for, its name, look and sections, and the page takes shape on screen as you answer. Then keep going: "make the headline bigger", "add a section about our team", "move the menu to the top", "undo", "I'm done"
+- **Websites, built with you:** say "Make a website". Jarvis asks what it's for, its name, look and sections, and the page takes shape on screen as you answer. Then keep going: "make the headline bigger", "add a section about our team", "move the menu to the top", "undo", "I'm done". Add photos, a gallery, a contact or booking form, a map, a YouTube video, buttons and social links: "add a photo to our story", "add a booking form with name, phone and date", "add a map of Lakeside Pokhara". Photos are shrunk and lose hidden details such as where they were taken. Questions and other talk in between get a normal answer and never go on the page
 - **Anything else:** make a Shortcut in Apple's Shortcuts app and say "Run my shortcut" and its name
 
 Say "that's all" to end a conversation. It also ends after 20 quiet seconds.
