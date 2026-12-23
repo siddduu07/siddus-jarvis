@@ -12,13 +12,14 @@ It is free and needs no account or API key. Speech recognition and the AI model 
 - **Planning:** "Remind me to call mum tomorrow at 5 pm", "Set a timer for ten minutes", "What's on my calendar?"
 - **Alarms:** "Set an alarm for 7 am", "Wake me up every weekday at 6", "Snooze", "Cancel my alarm"
 - **Changing your mind:** "Change it to 8", "Make it half an hour later", "Change the time", for alarms, timers, reminders and events you just added
+- **Looking back:** "What did you do today?", "Undo that", "Put the brightness back", "Move the alarm I set this morning to 8", "Bring back the alarm I cancelled", "Do that again", "Clear your history"
 - **Tasks and notes:** "Add milk to my to-do list", "Mark buy milk as done", "Remind me to drink water every day at 9 am", "Take a note"
 - **People:** "Message Sam saying I'm running late", "Write an email to Priya"
 - **Web searches:** "Search for the tallest building in the world" opens the results and reads out a short answer. "Latest news about Nepal" reads headlines
 - **Questions:** "Who was Marie Curie?", "What time is it in Tokyo?", "What's 15 percent of 240?"
 - **Nepal:** "What's today's Nepali date?", "What is 10 Baisakh 2060 in English?", "When is Holi?", "What's the next Nepali festival?", "What time is it in Nepal?", "How much is 100 dollars in Nepali rupees?"
 - **Mac settings:** volume, brightness, Wi-Fi, Bluetooth, Night Shift, dark mode, "Open display settings", screenshots, lock, sleep, restart. Follow up with "lower it more", "again" or "a bit higher"
-- **Websites:** "Make a website for my cafe called Blue Cup", "Make it green", "Add a section about our coffee", "Push it to my GitHub"
+- **Websites, built with you:** say "Make a website". Jarvis asks what it's for, its name, look and sections, and the page takes shape on screen as you answer. Then keep going: "make the headline bigger", "add a section about our team", "move the menu to the top", "undo", "I'm done"
 - **Anything else:** make a Shortcut in Apple's Shortcuts app and say "Run my shortcut" and its name
 
 Say "that's all" to end a conversation. It also ends after 20 quiet seconds.
@@ -29,9 +30,12 @@ A small floating wave shows at the top of the screen while Jarvis is working.
 
 Click **Set up "only my voice"** in the window and read five short lines aloud. After that, Jarvis ignores other voices. Change this under **My voice** in the menu bar icon.
 
+If Jarvis turns you away by mistake, the window shows how close the match was. Click **That was me**: it learns how you sounded and does what you asked. If it keeps happening, set up your voice again in the place where you normally talk to it.
+
 - It uses the [CAM++](https://huggingface.co/aufklarer/CamPlusPlus-Speaker-CoreML) speaker model (Apache 2.0), which runs on the Mac. `build.sh` downloads it once (14.7 MB).
 - Only a list of numbers describing your voice is saved, on your Mac. Recordings are not kept.
 - It is a filter, not a lock. In tests with eight computer-made voices, the owner was accepted on all 48 full sentences, and other voices got through about 1 time in 10, all of them similar-sounding. A recording of you may also work.
+- When someone else calls Jarvis and asks for something, it answers: "You are not my lord. I only listen to my lord Siddu."
 - Anyone can say "stop" to a ringing alarm, and typed commands always work.
 
 ## Websites
@@ -76,4 +80,5 @@ Alarms need the Mac to be awake. If it was asleep, Jarvis tells you what you mis
 - The app only picks from a fixed list of actions. It never runs commands written by the AI model.
 - Sending messages, moving files to the Trash, sleep, restart, shutdown, and clicking buttons such as Send, Buy or Delete all need a spoken "yes".
 - Turning Bluetooth off also asks first. Emails are only drafted. Files are never permanently deleted.
+- It remembers what it did for 30 days, in one private file on your Mac. What you typed, messages, emails, notes and searches are recorded only as "send a message" and so on, without their content.
 - Until your voice is set up, it treats everything it hears during a conversation as a command, including other people and the TV.
