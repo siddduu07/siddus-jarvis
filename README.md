@@ -10,7 +10,7 @@ It is free and needs no account or API key. Speech recognition and the AI model 
 - **Hands-on control:** "Type hello", "Click New Folder", "Press command S", "Scroll down", "New tab"
 - **Files:** "Open downloads", "Find my resume", "Open the file budget", "Delete the file old notes"
 - **Planning:** "Remind me to call mum tomorrow at 5 pm", "Set a timer for ten minutes", "What's on my calendar?"
-- **Alarms:** "Set an alarm for 7 am", "Wake me up every weekday at 6", "Snooze", "Cancel my alarm"
+- **Alarms:** "Set an alarm for 7 am", "Wake me up every weekday at 6", "Snooze", "Cancel my alarm", "Show my alarms". They are listed in the Jarvis window and under its menu bar icon, not in the Clock app
 - **Changing your mind:** "Change it to 8", "Make it half an hour later", "Change the time", for alarms, timers, reminders and events you just added
 - **Looking back:** "What did you do today?", "Undo that", "Put the brightness back", "Move the alarm I set this morning to 8", "Bring back the alarm I cancelled", "Do that again", "Clear your history"
 - **Tasks and notes:** "Add milk to my to-do list", "Mark buy milk as done", "Remind me to drink water every day at 9 am", "Take a note"
