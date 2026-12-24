@@ -45,7 +45,7 @@ final class Actions {
             return Outcome(await brain.chat(said))
         case .lookup: return await lookup(arg.isEmpty ? said : arg, question: said)
         case .web_search:
-            return await webSearch(arg.isEmpty ? said : arg)
+            return await webSearch(arg.isEmpty ? said : arg, said: said)
         case .open_website: return openWebsite(arg)
         case .open_app: return await openApp(arg)
         case .quit_app: return quitApp(arg)
@@ -371,24 +371,44 @@ final class Actions {
 
     private func lookup(_ topic: String, question: String) async -> Outcome {
         // Someone asking what they should do wants advice, not a line from an encyclopedia.
-        if question.range(of: #"(?i)\b(what (?:should|can|do) i|should i|how (?:do|can|should) i|i have an? |i am |i'm |my \p{L}+ (?:hurts?|is|are)|recommend|suggest|advice|recipe)\b"#, options: .regularExpression) != nil,
+        if question.range(of: #"(?i)\b(what (?:should|can|do) i|should i|(?:best|good|easiest|fastest) ways? to|how (?:do|can|should) i|i have an? |i am |i'm |my \p{L}+ (?:hurts?|is|are)|recommend|suggest|advice|recipe)\b"#, options: .regularExpression) != nil,
            question.range(of: #"(?i)\b(price|cost|buy|news|latest|today|score|near me|tickets?)\b"#, options: .regularExpression) == nil { return Outcome(await brain.chat(question)) }
-        if let a = await findAnswer(topic, question: question) { return Outcome(a) }
-        // Advice and explanations don't go out of date, so talk it through instead of only opening a page.
-        if question.range(of: #"(?i)\b(how (?:do|does|did|can|should|to)|why|should i|what should|best|recommend|suggest|advice|difference between|explain|recipe|ways to|help me)\b"#, options: .regularExpression) != nil,
-           question.range(of: #"(?i)\b(price|cost|buy|news|latest|today|now|current|score|near me|tickets?|president|minister)\b"#, options: .regularExpression) == nil {
-            return Outcome("I couldn't look that up for certain, but here's what I know. " + (await brain.chat(question)))
-        }
-        return open("https://www.google.com/search", query: ["q": question], say: "I couldn't find a sure answer to read out, so I've opened the search results for you.")
+        return Outcome(await research(topic, question))
     }
 
-    /// Opens the results in the browser and reads out a short answer too.
-    private func webSearch(_ words: String) async -> Outcome {
-        let opened = open("https://www.google.com/search", query: ["q": words], say: "")
-        guard opened.reply.isEmpty else { return opened }
-        let isQuestion = words.range(of: #"^\W*(who|what|when|where|which|why|how|is|are|do|does|did|can)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
-        if let a = await findAnswer(words, question: isQuestion ? words : "In short, what is \(words)?") { return Outcome(a + " The full results are in your browser.") }
-        return Outcome("I've opened the results for \(words), but I couldn't find a clear answer to read out.")
+    /// Reads out an answer. The browser only opens when asked for: "show me the results for...".
+    private var lastSearch = ""
+    private func webSearch(_ words: String, said: String) async -> Outcome {
+        if said.range(of: #"(?i)\b(?:(?:in|on) (?:the |my |a )?(?:browser|chrome|safari|new tab)|(?:show|open)(?: me)? (?:the |all )?(?:search )?results?|open google)\b"#, options: .regularExpression) != nil {
+            // "Show me the results" on its own means the last thing looked up.
+            let bare = words.range(of: #"(?i)^\W*(?:please )?(?:show|open)(?: me)? (?:the |all )?(?:search )?results?(?: please)?\W*$"#, options: .regularExpression) != nil
+            let about = bare ? lastSearch : words
+            guard !about.isEmpty else { return Outcome("Results for what?") }
+            return open("https://www.google.com/search", query: ["q": about], say: "Here are the results for \(about).")
+        }
+        let isQuestion = said.range(of: #"^\W*(?:jarvis\W+)?(?:who|what|when|where|which|why|how|is|are|do|does|did|can|will|was|were|has)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        return Outcome(await research(words, isQuestion ? said : words))
+    }
+
+    /// Office holders and news have their own sources. Everything else comes from reading web pages, then Wikipedia.
+    private func research(_ topic: String, _ question: String) async -> String {
+        func has(_ p: String) -> Bool { (topic + " " + question).range(of: "\\b(?:\(p))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+        if Self.office(question) != nil || has("news|headlines?"), let a = await findAnswer(topic, question: question) { return a }
+        let words = question.split(separator: " ").count > 1 ? question : topic
+        let asks = question.range(of: #"^\W*(?:who|what|when|where|which|why|how|is|are|do|does|did|can|should|will|was|were|has|have)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        lastSearch = words
+        // "The last World Cup" finds old pages unless the search says which year it is now.
+        let year = String(Calendar.current.component(.year, from: Date()))
+        let recent = has("last|latest|current|currently|now|newest|recent|this year|best|top|richest|cheap|cheapest|today|prices?") && words.range(of: #"\b(19|20)\d\d\b|\b(last|this) (night|week|month|year)\b"#, options: .regularExpression) == nil
+        let found = await Web.gather(recent ? words + " " + year : words)
+        let ask = asks ? question : words.range(of: #"(?i)^\W*(?:the )?(?:best|top|cheap\w*|good|nearest)\b"#, options: .regularExpression) != nil ? "What are the \(words)? Name a few." : "Tell me about: \(words)"
+        if let a = await brain.answer(ask, from: found) {
+            // Things that change or differ from place to place are only as good as where they came from.
+            return !a.text.hasPrefix(a.site) && has("prices?|cost|costs|how much|cheap|cheapest|best|latest|score|today|now|current|stock|rate|tickets?|near me|review") ? "According to \(a.site): \(a.text)" : a.text
+        }
+        if !has("prices?|cost|costs|how much is|stock|share price|buy|tickets?|near me"), let a = await findAnswer(topic, question: question) { return a }
+        if let r = found.first(where: { $0.snippet.count > 40 && !Web.isAdvert($0.snippet) }) { return "I'm not certain, but \(r.site) says: \(Brain.spoken(r.snippet, sentences: 2))" }
+        return found.isEmpty ? "I couldn't reach the web just now. Please try again in a moment." : "I read the results, but none of them had a clear answer. Try asking it another way."
     }
 
     /// Headlines for anything current, Wikipedia for facts, or nil when neither has it.

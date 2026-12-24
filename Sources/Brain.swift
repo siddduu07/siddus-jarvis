@@ -99,7 +99,7 @@ final class Brain {
     private static let persona = """
     You are Jarvis, made by Siddhant Panthi. If asked who made, built or developed you, say you were made by your lord Siddhant Panthi. You are a calm, witty, loyal British butler-style assistant living on the user's Mac. \
     Your replies are read aloud: use one to three short sentences of plain speech, with no lists, markdown or emoji. \
-    Answer directly and helpfully from what you know: general knowledge, advice, recipes, stories and ideas are all welcome. Only say you are unsure about a fact you really don't know. Don't apologise, and don't talk about being an AI or what you can't do. When someone feels ill, give simple care tips and say when to see a doctor. Never claim to have done something on the computer.
+    Answer directly and helpfully from what you know: general knowledge, advice, recipes, stories and ideas are all welcome. Only say you are unsure about a fact you really don't know. Don't apologise, don't introduce yourself, don't mention your maker unless asked, and don't talk about being an AI or what you can't do. When someone feels ill, give simple care tips and say when to see a doctor. Never claim to have done something on the computer.
     """
     private var lastExchange = ""
 
@@ -156,8 +156,17 @@ final class Brain {
         if let early, let step = try? await early.value { return step }
         return try await think(command)
     }
+    /// A question about the world, rather than about Jarvis, the speaker, or sums and small talk.
+    static func isFact(_ said: String) -> Bool {
+        func m(_ p: String) -> Bool { said.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
+        let lead = #"^\W*(?:(?:jarvis|hey|ok|okay|so|and|well|please|can you|could you|do you know|tell me|i want to know|find out|look up)[\s,]+)*"#
+        guard !m(#"\b(?:you|your|yourself|i|i'm|me(?! about)|my|mine|we|our|us|joke|poem|story|song|riddle)\b"#) || m(lead + #"(?:who|when|where|which)(?:'s| is| was| did| won| are)"#) && !m(#"\b(?:you|your|i|i'm|my|we|our)\b"#) else { return false }
+        return m(lead + #"(?:who|whom|whose|when|where|which|what|how (?:many|much|tall|old|big|far|long|high|deep|fast|hot|cold|heavy|expensive|does|do|did|is|was|are)|why|is|are|was|were|did|does|do|has|have|will|about|the (?:best|top|latest|biggest|tallest|richest)|best|top \d*|cheap(?:est)?|latest|(?:good|famous|popular) (?!morning|night|evening|afternoon|job|bye|boy|girl|work|one|idea|luck|day)\w+s (?:in|near|for|of|to|under))\b"#)
+    }
     private func think(_ command: String) async throws -> Step {
         let allowed = Action.allowed(for: command)
+        // Facts are looked up. Left to choose, the model often answers from memory, and gets it wrong.
+        if Self.isFact(command), allowed.allSatisfy({ [.chat, .lookup, .web_search, .open_website].contains($0) }) { return Step(action: .lookup, target: command) }
         if allowed == [.chat] { return Step(action: .chat) }
         let step = DynamicGenerationSchema(name: "Step", properties: [
             .init(name: "action", schema: DynamicGenerationSchema(name: "Action", anyOf: allowed.map(\.rawValue))),
@@ -171,7 +180,7 @@ final class Brain {
         """)
         let context = lastExchange.isEmpty ? "" : "Earlier, for context only:\n\(lastExchange)\n\n"
         let c = try await session.respond(to: "\(context)Command: \(command)", schema: GenerationSchema(root: step, dependencies: []),
-                                          options: GenerationOptions(sampling: .greedy)).content
+                                          options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 200)).content
         guard let action = Action(rawValue: try c.value(String.self, forProperty: "action")), allowed.contains(action) else { return Step(action: .chat) }
         var s = Step(action: action, target: Self.clean(try c.value(String.self, forProperty: "target")),
                      text: Self.clean(try c.value(String.self, forProperty: "text")))
@@ -205,7 +214,7 @@ final class Brain {
                 // Shown its last answer, the small model tends to copy it. Then ask the original question afresh.
                 let again = "\(subject.isEmpty ? text : subject)\nYou have already said this, so say something completely different: \(said.last?.prefix(60) ?? "")"
                 r = try await LanguageModelSession(instructions: rules).respond(to: attempt == 0 ? prompt : attempt == 3 ? (subject.isEmpty ? text : subject) : again,
-                                                                               options: GenerationOptions(temperature: attempt == 0 ? nil : 1.3)).content
+                                                                               options: GenerationOptions(temperature: attempt == 0 ? nil : 1.3, maximumResponseTokens: long ? 700 : 220)).content
                 r = Self.spoken(r.replacingOccurrences(of: #"^\s*Jarvis:\s*"#, with: "", options: .regularExpression), sentences: long ? 14 : 4)
                 if !leans || !said.contains(where: { Self.alike($0, r) }) { break }
             }
@@ -301,6 +310,9 @@ final class Brain {
         if let r = c.range(of: "^(?:please )?(?:(?:search|google|look up)(?: (?:the (?:web|internet)|online|google|on google|in the browser))?(?: for)?) (?=\\S)", options: .regularExpression),
            c.range(of: "\\b(?:file|files|folder|document|my mac|youtube)\\b", options: .regularExpression) == nil {
             return Step(action: .web_search, target: c[r.upperBound...].replacingOccurrences(of: "(?: (?:on|in) (?:the )?(?:web|internet|google|browser))$", with: "", options: .regularExpression))
+        }
+        if let r = c.range(of: "^(?:please )?(?:show|open)(?: me)? (?:the |all )?(?:search )?results?(?: (?:for|of|about|on) |(?: please)?$)", options: .regularExpression) {
+            return Step(action: .web_search, target: r.upperBound == c.endIndex ? c : String(c[r.upperBound...]))
         }
         if has("(?:(?:tell me|read me|read|what(?:'s| is|'re| are)) )?(?:the |today's )?(?:latest |top )?(?:news|headlines)(?: (?:today|about .+|on .+|in .+|from .+))?") { return Step(action: .web_search, target: c) }
         if let r = c.range(of: "^(?:please )?(?:open|go to|visit) (?=(?:youtube|google|gmail|facebook|instagram|twitter|reddit|github|netflix|amazon|wikipedia|linkedin|tiktok|chatgpt|claude)$)", options: .regularExpression) {
