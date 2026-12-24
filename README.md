@@ -28,7 +28,7 @@ A small floating wave shows at the top of the screen while Jarvis is working.
 
 ## Only your voice
 
-Click **Set up "only my voice"** in the window and read five short lines aloud. After that, Jarvis ignores other voices. Change this under **My voice** in the menu bar icon.
+Click **Set up "only my voice"** in the window and read five short lines aloud. After that, Jarvis ignores other voices. Turn it on or off with the switch in the window, or under **My voice** in the menu bar icon.
 
 If Jarvis turns you away by mistake, the window shows how close the match was. Click **That was me**: it learns how you sounded and does what you asked. If it keeps happening, set up your voice again in the place where you normally talk to it.
 
