@@ -8,7 +8,10 @@ final class Assistant: ObservableObject {
 
     /// Goes up when the window should open.
     @Published var showWindow = 0
-    @Published var state = State.off
+    @Published var state = State.off { didSet { if state != oldValue { quieten() } } }
+    /// Replaced in tests.
+    var playing: () -> Bool = { OtherSound.playing }
+    private var askedAt: Date?   // When a question was left open while something was playing.
     @Published var lines: [Line] = [] { didSet { if lines.count > 200 { lines.removeFirst(lines.count - 200) } } }
     @Published var hearing = ""
     @Published var level: Float = 0
@@ -31,18 +34,20 @@ final class Assistant: ObservableObject {
     private let speaker = Speaker()
 
     func start() {
+        OtherSound.turnBackUp()   // In case it stopped while a video was turned down.
         actions.watchApps()
         actions.builder.onType = { [weak self] in self?.submit($0) }
         actions.alarms.onRing = { [weak self] in self?.reply($0, listenAfter: true) }
         actions.alarms.load()
         actions.onShow = { [weak self] in self?.showWindow += 1 }
-        listener.onWake = { [weak self] in self?.called = true; self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
+        listener.onNamed = { [weak self] in self?.called = true }
+        listener.onWake = { [weak self] in self?.dropOldQuestion(); self?.called = true; self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
         listener.onCalled = { [weak self] in self?.called = true; self?.answerCall() }
-        listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; if !self.actions.builder.active || Builder.asks($0) { self.brain.prepare($0) } } }
+        listener.onPause = { [weak self] in if let self, self.setupStep == nil, !self.ignores($0) { self.working = true; if !self.actions.builder.active || Builder.asks($0) { self.brain.prepare($0) } } }
         listener.onPartial = { [weak self] in self?.hearing = $0 }
         listener.onCommand = { [weak self] in self?.heard($0, $1) }
         listener.onTimeout = { [weak self] in
-            self?.working = false
+            self?.working = false; self?.called = false
             if let self, self.setupStep != nil { self.askSetup(); return }
             self?.pending = nil; self?.expecting = nil; NSSound(named: "Bottle")?.play(); self?.rest() }
         listener.onLevel = { [weak self] in if let self, self.state == .listening || self.level != 0 { self.level = self.state == .listening ? $0 : 0 } }
@@ -85,7 +90,7 @@ final class Assistant: ObservableObject {
     func tapOrb() {
         switch state {
         case .speaking: speaker.stop()
-        case .waiting, .listening: working = false; talking = true; state = .listening; hearing = ""; listener.capture(patience: Self.patience)
+        case .waiting, .listening: working = false; talking = true; called = true; state = .listening; hearing = ""; listener.capture(patience: Self.patience)
         case .off: toggleMic()
         case .thinking: break
         }
@@ -133,8 +138,9 @@ final class Assistant: ObservableObject {
     }
 
     /// Something was said aloud: act on it only if it's the owner's voice.
-    private func heard(_ text: String, _ sound: [Float]) {
+    func heard(_ text: String, _ sound: [Float]) {
         if setupStep != nil { setupHeard(sound); return }
+        if ignores(text) { waitForName(); return }
         let anyone = !onlyMyVoice || !voiceSet || actions.alarms.ringing != nil && Self.stopsAlarm(text)   // Anyone may stop an alarm.
         let match = anyone ? nil : VoicePrint.shared.match(sound), owner = anyone ? true : match?.ok, wasCalled = called
         called = false
@@ -155,6 +161,26 @@ final class Assistant: ObservableObject {
         // Keep the conversation open for the owner, but don't let a TV hold it open for ever.
         if talking, strangers < 3 || pending != nil && strangers < 5 { state = .listening; hearing = ""; listener.capture(patience: Self.patience) }
         else { strangers = 0; pending = nil; rest() }
+    }
+
+    /// While a video or music is playing, only what starts with "Jarvis" is for Jarvis.
+    private func ignores(_ text: String) -> Bool {
+        if called || !playing() { return false }
+        return !(actions.alarms.ringing != nil && (Self.stopsAlarm(text) || text.localizedCaseInsensitiveContains("snooze")))
+    }
+    /// Stops taking every sentence as a command. A question Jarvis has asked stays open for a minute.
+    private func waitForName() {
+        if pending != nil || expecting != nil, askedAt == nil { askedAt = Date() }
+        rest()
+    }
+    private func dropOldQuestion() {
+        if let t = askedAt, Date().timeIntervalSince(t) > 60 { pending = nil; expecting = nil }
+        askedAt = nil
+    }
+    /// Turns other sound down while listening, once the ping has been heard, and back up straight after.
+    private func quieten() {
+        guard state == .listening, actions.alarms.ringing == nil else { OtherSound.turnBackUp(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in if self?.state == .listening { OtherSound.turnDown() } }
     }
 
     /// The owner was turned away by mistake: learn from it, then do what was asked.
@@ -263,10 +289,13 @@ final class Assistant: ObservableObject {
         lines.append(Line(mine: false, text: text))
         listener.pause()   // So Jarvis never hears itself.
         state = .speaking
-        speaker.say(text) { [weak self] in
+        // A question needs an answer, and a video mustn't be the one to give it.
+        let needsName = (pending != nil || expecting != nil) && setupStep == nil && playing()
+        speaker.say(needsName ? text + " Say Jarvis first, then your answer." : text) { [weak self] in
             self?.working = false
             guard let self, self.state == .speaking else { return }
-            if listenAfter || self.talking, self.micOn { self.state = .listening; self.listener.capture(patience: Self.patience) } else { self.rest() }
+            if self.micOn, self.actions.alarms.ringing == nil, self.playing() { self.waitForName() }
+            else if listenAfter || self.talking, self.micOn { self.state = .listening; self.listener.capture(patience: Self.patience) } else { self.rest() }
         }
     }
 }

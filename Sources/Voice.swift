@@ -61,6 +61,8 @@ final class Listener {
     var onCommand: (String, [Float]) -> Void = { _, _ in }
     /// Just the name was said, with nothing after it.
     var onCalled: () -> Void = {}
+    /// The name was said at the start of a sentence while already listening.
+    var onNamed: () -> Void = {}
     /// A short gap: a chance to start thinking before it's certain the command is over.
     var onPause: (String) -> Void = { _ in }
     var onTimeout: () -> Void = {}
@@ -183,9 +185,13 @@ final class Listener {
             onWake()
         } else {
             // Text from before the name was said is only there if it was said in this same stretch of listening.
-            command = (wokeHere ? WakeWord.command(in: text) : WakeWord.leading(in: text)) ?? text
+            let named = wokeHere ? WakeWord.command(in: text) : WakeWord.leading(in: text)
+            if named != nil { onNamed() }
+            command = named ?? text
         }
         onPartial(command)
+        // A video never pauses for breath, so don't wait for silence for ever.
+        if !command.isEmpty, let s = speechStart, Date().timeIntervalSince(s) > 15, MainActor.assumeIsolated({ OtherSound.playing }) { finish(); return }
         arm(command.isEmpty ? 7 : MainActor.assumeIsolated { Pace.wait(after: command) })
         early?.invalidate()
         if command.isEmpty, wokeHere {

@@ -37,6 +37,7 @@ final class Background: NSObject, NSApplicationDelegate {
         if atLogin { DispatchQueue.main.async { NSApp.windows.filter { $0.styleMask.contains(.titled) }.forEach { $0.close() } } }
         else { NSApp.activate() }
     }
+    func applicationWillTerminate(_ n: Notification) { OtherSound.turnBackUp() }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
 }
 
