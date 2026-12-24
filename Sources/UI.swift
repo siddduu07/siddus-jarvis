@@ -121,6 +121,12 @@ struct ContentView: View {
                 }.padding(16).frame(maxWidth: .infinity).background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 18)
             } else if !jarvis.voiceSet {
                 Button("Set up “only my voice”") { jarvis.startVoiceSetup() }.buttonStyle(.bordered)
+            } else {
+                HStack(spacing: 12) {
+                    Toggle("Only listen to my voice", isOn: $jarvis.onlyMyVoice).toggleStyle(.switch).controlSize(.small)
+                    Spacer()
+                    Button("Set up again") { jarvis.startVoiceSetup() }.controlSize(.small).help("Read five lines aloud so Jarvis knows your voice better")
+                }.font(.callout).padding(.horizontal, 24)
             }
             if jarvis.missed != nil { Button("That was me") { jarvis.thatWasMe() }.buttonStyle(.borderedProminent) }
             if !jarvis.notice.isEmpty { Text(jarvis.notice).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 24) }

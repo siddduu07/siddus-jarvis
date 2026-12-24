@@ -239,7 +239,8 @@ final class Assistant: ObservableObject {
         }
         if answer != nil, Self.isNo(text) { return ("Very well, I'll leave it.", false) }
         if Self.isGoodbye(text) || Self.isNo(text) { talking = false; return ("Very well. Say Jarvis when you need me.", false) }
-        if text.range(of: #"^\W*(learn|set ?up|remember|train) my voice\W*$|^\W*only listen to me\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        if text.range(of: #"^\W*(learn|set ?up|remember|train) my voice(?: again)?\W*$|^\W*only listen to me\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            showWindow += 1
             Task { try? await Task.sleep(for: .seconds(4)); startVoiceSetup() }
             return ("Read each line in my window after the sound.", false)
         }
