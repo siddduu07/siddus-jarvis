@@ -2,7 +2,7 @@
 
 A voice assistant for the Mac, made by Siddhant Panthi. Say "Jarvis" once (it answers "Yes, my lord"), then just keep talking.
 
-It is free and needs no account or API key. Speech recognition and the AI model run on the Mac itself. Weather, fact lookups and web searches go online.
+It is free and needs no account or API key. Speech recognition and the AI model run on the Mac itself. Weather, fact lookups and web searches go online: Jarvis searches with DuckDuckGo, reads the best few pages itself and speaks the answer. It only opens the browser if you say "show me the results".
 
 ## What it can do
 
