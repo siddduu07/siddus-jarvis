@@ -36,6 +36,7 @@ If Jarvis turns you away by mistake, the window shows how close the match was. C
 - Only a list of numbers describing your voice is saved, on your Mac. Recordings are not kept.
 - It is a filter, not a lock. In tests with eight computer-made voices, the owner was accepted on all 48 full sentences, and other voices got through about 1 time in 10, all of them similar-sounding. A recording of you may also work.
 - When someone else calls Jarvis and asks for something, it answers: "You are not my lord. I only listen to my lord Siddu."
+- While a video, music or a call is playing on the Mac, start each request with "Jarvis". Anything else it hears is ignored, and the sound is turned down while you talk.
 - Anyone can say "stop" to a ringing alarm, and typed commands always work.
 
 ## Websites
