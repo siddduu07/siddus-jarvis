@@ -10,7 +10,7 @@ struct JarvisApp: App {
         }
         .defaultSize(width: 420, height: 640)
         .windowStyle(.hiddenTitleBar)
-        MenuBarExtra { MenuItems(jarvis: background.jarvis) } label: { MenuIcon(jarvis: background.jarvis) }
+        MenuBarExtra { MenuItems(jarvis: background.jarvis, alarms: background.jarvis.actions.alarms) } label: { MenuIcon(jarvis: background.jarvis) }
     }
 }
 
@@ -42,16 +42,23 @@ final class Background: NSObject, NSApplicationDelegate {
 
 struct MenuIcon: View {
     @ObservedObject var jarvis: Assistant
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         Image(systemName: jarvis.micOn ? "waveform.circle.fill" : "mic.slash.circle").accessibilityLabel("Siddu's Jarvis")
+            .onChange(of: jarvis.showWindow) { openWindow(id: "main"); NSApp.activate() }
     }
 }
 
 struct MenuItems: View {
     @ObservedObject var jarvis: Assistant
+    @ObservedObject var alarms: Alarms
     @Environment(\.openWindow) private var openWindow
     @State private var alwaysOn = AlwaysOn.isOn
     var body: some View {
+        Section(alarms.all.isEmpty ? "No alarms set" : "Alarms") {
+            ForEach(alarms.all) { a in Menu(a.title) { Button(a.isTimer ? "Cancel this timer" : "Cancel this alarm") { alarms.remove([a.id]) } } }
+        }
+        Divider()
         Button("Show window") { openWindow(id: "main"); NSApp.activate() }
         Button(jarvis.micOn ? "Turn microphone off" : "Turn microphone on") { jarvis.toggleMic() }
         Toggle("Always on", isOn: Binding(get: { alwaysOn }, set: { try? AlwaysOn.set($0); alwaysOn = AlwaysOn.isOn }))
@@ -90,6 +97,20 @@ struct ContentView: View {
                     Button("Stop") { jarvis.submit("stop") }.buttonStyle(.borderedProminent)
                     Button("Snooze") { jarvis.submit("snooze") }.buttonStyle(.bordered)
                 }.controlSize(.large)
+            }
+            if !alarms.all.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(alarms.all.prefix(4)) { a in
+                        HStack(spacing: 10) {
+                            Image(systemName: a.isTimer ? "timer" : "alarm.fill").foregroundStyle(.cyan)
+                            Text(a.title).font(.callout.weight(.medium)).lineLimit(1)
+                            Spacer()
+                            Button { alarms.remove([a.id]) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                .buttonStyle(.plain).help(a.isTimer ? "Cancel this timer" : "Cancel this alarm").accessibilityLabel("Cancel \(a.title)")
+                        }
+                    }
+                    if alarms.all.count > 4 { Text("and \(alarms.all.count - 4) more, under the menu bar icon").font(.caption).foregroundStyle(.secondary) }
+                }.padding(12).background(Color.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 18)
             }
             if let step = jarvis.setupStep {
                 VStack(spacing: 8) {

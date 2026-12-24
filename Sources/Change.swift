@@ -104,6 +104,8 @@ extension Actions {
         }
         var list = alarms.all
         if wantsAlarm || wantsTimer { list = list.filter { $0.isTimer == wantsTimer } }
+        // "Set my alarm to 7" with none set means a new one.
+        if list.isEmpty, wantsAlarm, Change.has(said, "set|make|put"), When.alarm(in: said) != nil { return setAlarm(said) }
         guard !list.isEmpty else { return Outcome(wantsTimer ? "You have no timers running." : wantsAlarm ? "You have no alarms set." : "There's nothing set for me to change.") }
         if let old = Change.oldTime(said) {
             func clock(_ d: Date) -> DateComponents { Calendar.current.dateComponents([.hour, .minute], from: d) }

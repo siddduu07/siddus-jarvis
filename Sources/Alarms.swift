@@ -9,6 +9,11 @@ struct Alarm: Codable, Identifiable {
     var label = ""
     var isTimer = false
 
+    /// For lists on screen: "Tomorrow at 07:00".
+    var title: String {
+        let t = isTimer ? "Timer, ends \(date.formatted(date: .omitted, time: .shortened))" : spoken
+        return t.prefix(1).uppercased() + t.dropFirst()
+    }
     var spoken: String {
         let time = date.formatted(date: .omitted, time: .shortened)
         switch repeats { case .daily: return "every day at \(time)"; case .weekdays: return "weekdays at \(time)"; case .never: return When.spoken(date) }
@@ -19,10 +24,24 @@ struct Alarm: Codable, Identifiable {
 final class Alarms: ObservableObject {
     @Published private(set) var ringing: Alarm?
     var onRing: (String) -> Void = { _ in }
-    private(set) var all: [Alarm] = []
+    @Published private(set) var all: [Alarm] = []
     private var timer: Timer?
     private var bell: Timer?
     private let key = "alarms"
+
+    /// However it's put: "can you set the alarm for 7", "I need an alarm at 9", "I have to wake up at 6".
+    nonisolated static func wish(_ said: String) -> Bool {
+        let lead = #"^\W*(?:(?:hey|hi|ok|okay|so|and|also|now|please|jarvis|just|sir|can you|could you|would you|will you|kindly|i want you to|i need you to|i would like you to|i'd like you to|go ahead and)\W+)*"#
+        let s = said.replacingOccurrences(of: "\u{2019}", with: "'")
+        func m(_ p: String) -> Bool { s.range(of: lead + "(?:" + p + ")", options: [.regularExpression, .caseInsensitive]) != nil }
+        func has(_ p: String) -> Bool { s.range(of: "\\b(?:\(p))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+        if has("don't|do not|never|cancel|delete|remove|web ?site|page|song|clock app|snooze") || m("how|why|what|when|who|did|have you|is|are|do") { return false }
+        let set = "set|setup|sent|said|put|add|create|make|start|schedule|turn on|switch on|give|keep|fix|place|need|want|i need|i want|i'd like|i would like|get|let's|lets"
+        if m("(?:\(set))\\b(?: \\S+){0,6}? alarms?\\b") || m("(?:an? |the |my |new |daily |morning )*alarms?(?: (?:for|at|on|in|to|every|tomorrow|today|set|please|\\d|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter|noon).*)?$") { return true }
+        if m("(?:set|sent|put) (?:a loan|alone|along|a lamp|an? arm|a lam|elarm|allarm)\\b"), When.alarm(in: s) != nil { return true }   // How "an alarm" is often misheard.
+        if m("(?:wake|get) me(?: up)?\\b") { return m("wake") || has("up") }
+        return has("wake up|get up|be up") && m("remind me|i(?:'ve| have)? (?:have|need|got|want|must|should)|i (?:must|should)|i've got") && When.alarm(in: s) != nil
+    }
 
     func load() {
         all = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([Alarm].self, from: $0) } ?? []

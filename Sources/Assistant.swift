@@ -6,6 +6,8 @@ final class Assistant: ObservableObject {
     enum State: String { case off = "Microphone off", waiting = "Say “Jarvis”", listening = "Listening…", thinking = "Thinking…", speaking = "Speaking" }
     struct Line: Identifiable { let id = UUID(); let mine: Bool; let text: String }
 
+    /// Goes up when the window should open.
+    @Published var showWindow = 0
     @Published var state = State.off
     @Published var lines: [Line] = [] { didSet { if lines.count > 200 { lines.removeFirst(lines.count - 200) } } }
     @Published var hearing = ""
@@ -33,6 +35,7 @@ final class Assistant: ObservableObject {
         actions.builder.onType = { [weak self] in self?.submit($0) }
         actions.alarms.onRing = { [weak self] in self?.reply($0, listenAfter: true) }
         actions.alarms.load()
+        actions.onShow = { [weak self] in self?.showWindow += 1 }
         listener.onWake = { [weak self] in self?.called = true; self?.talking = true; self?.state = .listening; Chime.play(); self?.brain.warmUp() }
         listener.onCalled = { [weak self] in self?.called = true; self?.answerCall() }
         listener.onPause = { [weak self] in if let self, self.setupStep == nil { self.working = true; if !self.actions.builder.active || Builder.asks($0) { self.brain.prepare($0) } } }

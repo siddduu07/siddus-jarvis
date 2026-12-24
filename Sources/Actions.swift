@@ -19,6 +19,8 @@ struct Outcome {
 final class Actions {
     let brain: Brain
     let alarms = Alarms()
+    /// Brings Jarvis's own window up.
+    var onShow: () -> Void = {}
     let builder = Builder()
     let history = History()
     var undo: Deed.Undo?   // Set by an action that knows how to take itself back.
@@ -100,6 +102,7 @@ final class Actions {
         case .alarm: return setAlarm(said)
         case .list_alarms:
             let list = alarms.all
+            if said.range(of: #"(?i)\b(?:show|open|see|view|where|list)\b"#, options: .regularExpression) != nil { onShow() }
             return Outcome(list.isEmpty ? "You have no alarms or timers set." : "You have " + list.prefix(5).map { ($0.isTimer ? "a timer for " : "an alarm ") + $0.spoken }.joined(separator: ", ") + ".")
         case .cancel_alarm: return cancelAlarm(said.lowercased())
         case .complete_reminder: return await completeReminder(s.target)
@@ -509,14 +512,23 @@ final class Actions {
         return Outcome("Timer set for \(length).")
     }
 
-    private func setAlarm(_ said: String) -> Outcome {
-        guard let date = When.date(in: said) else {
+    func setAlarm(_ said: String) -> Outcome {
+        guard let date = When.alarm(in: said) else {
             return askTime("What time should I set the alarm for?") { [self] in setAlarm("set an alarm " + $0.replacingOccurrences(of: #"^\W*(?:(?:for|at)\W+)?(?=\d)"#, with: "for ", options: [.regularExpression, .caseInsensitive])) }
         }
         var a = Alarm(date: date, repeats: When.repeats(in: said))
         if a.repeats == .weekdays, Calendar.current.isDateInWeekend(date) { a.date = Alarms.next(after: Date(), like: a) }
+        // "I have to wake up at 6" isn't quite asking.
+        if said.range(of: #"(?i)\b(?:alarms?|wake me|get me up|set|sent|put|remind)\b"#, options: .regularExpression) == nil {
+            return Outcome("Shall I set an alarm for \(a.spoken)?", confirm: { [self] in add(a) })
+        }
+        return Outcome(add(a))
+    }
+    private func add(_ a: Alarm) -> String {
         alarms.add(a); recent = .alarm(a.id)
-        return Outcome("Alarm set for \(a.spoken). Your Mac needs to be awake for it to ring.")
+        let told = UserDefaults.standard.bool(forKey: "toldWhereAlarmsAre")
+        UserDefaults.standard.set(true, forKey: "toldWhereAlarmsAre")
+        return "Alarm set for \(a.spoken). " + (told ? "Your Mac needs to be awake for it to ring." : "You'll find it in my window and under my menu bar icon, not in the Clock app. Your Mac needs to be awake for it to ring.")
     }
 
     private func cancelAlarm(_ said: String) -> Outcome {

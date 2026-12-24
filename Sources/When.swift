@@ -51,6 +51,46 @@ enum When {
         return d < now && now.timeIntervalSince(d) < 86400 ? Calendar.current.date(byAdding: .day, value: 1, to: d) : d
     }
 
+    /// The time an alarm is for: "7", "seven thirty", "half past six tomorrow", "Monday at 7", "5 minutes".
+    static func alarm(in said: String, now: Date = Date()) -> Date? {
+        let cal = Calendar.current
+        var t = said.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        func sub(_ p: String, _ r: String) { t = t.replacingOccurrences(of: p, with: r, options: .regularExpression) }
+        func has(_ p: String) -> Bool { t.range(of: "\\b(?:\(p))\\b", options: .regularExpression) != nil }
+        for (i, w) in ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"].enumerated() { sub("\\b\(w)\\b", "\(i + 1)") }
+        sub(#"\b(twenty|thirty|forty|fifty)[ -]([1-9])\b"#, "$1$2")
+        for (w, n) in ["fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50] { for k in 0..<10 { sub("\\b\(w)\(k == 0 ? "" : String(k))\\b", "\(n + k)") } }
+        sub(#" ?o'? ?clock"#, ""); sub(#"\b(\d{1,2}):? (?:o|oh|0) ?([1-9])\b"#, "$1:0$2")
+        sub(#"\bhalf past (\d{1,2})\b"#, "$1:30"); sub(#"\b(?:a )?quarter past (\d{1,2})\b"#, "$1:15"); sub(#"\bhalf an hour\b"#, "30 minutes"); sub(#"\ban hour\b"#, "1 hour")
+        for h in 1...12 { sub("\\b(?:a )?quarter to \(h)\\b", "\(h == 1 ? 12 : h - 1):45") }
+        sub(#"\b(?:12 )?(?:noon|midday)\b"#, "12 pm"); sub(#"\b(?:12 )?midnight\b"#, "12 am")
+        sub(#"\b(0?[1-9]|1\d|2[0-3])([0-5]\d)\b(?! ?(?:min|sec|hour))"#, "$1:$2")   // "730" is how 7:30 is often heard.
+        if has("january|february|march|april|may|june|july|august|september|october|november|december") || t.range(of: #"\d(?:st|nd|rd|th)\b"#, options: .regularExpression) != nil { return date(in: said, now: now) }
+
+        let re = try! NSRegularExpression(pattern: #"(\b(?:for|at|by|to|around|about|alarms?|up) )?\b(\d{1,2})(?:[:.]([0-5]\d)| ([0-5]\d))?(?: ?([ap])\.? ?m\b\.?)?(?![\d:])(?! ?(?:more |extra )?(?:min|sec|hour|day|week|alarm|%|percent))"#)
+        let all = re.matches(in: t, range: NSRange(t.startIndex..., in: t))
+        func g(_ m: NSTextCheckingResult, _ i: Int) -> String? { Range(m.range(at: i), in: t).map { String(t[$0]) } }
+        guard let m = all.first(where: { g($0, 5) != nil }) ?? all.first(where: { g($0, 1) != nil }) ?? all.last else { return duration(in: t).map { now.addingTimeInterval($0) } }
+        guard let h = g(m, 2).flatMap(Int.init), h < 24 else { return nil }
+        let minute = (g(m, 3) ?? g(m, 4)).flatMap(Int.init) ?? 0
+        let am = h % 12, pm = h % 12 + 12, hours: [Int]
+        if let half = g(m, 5) { hours = [half == "p" ? pm : am] }
+        else if h == 0 || h > 12 { hours = [h] }
+        else if has("morning|dawn") || has("wake|waking|get up") && (4...11).contains(h) && !has("afternoon|evening|tonight|night|nap") { hours = [am] }
+        else if has("night|tonight") { hours = [h == 12 || h <= 4 ? am : pm] }
+        else if has("afternoon|evening") { hours = [pm] }
+        else { hours = [am, pm] }
+        func at(_ day: Date, _ hour: Int) -> Date { cal.date(bySettingHour: hour, minute: minute, second: 0, of: day)! }
+        // On another day a plain "7" means the morning, and "12" means noon.
+        let plain = hours.count == 1 ? hours[0] : h == 12 ? 12 : am
+        if has("day after tomorrow") { return at(cal.date(byAdding: .day, value: 2, to: now)!, plain) }
+        if has("tomorrow") { return at(cal.date(byAdding: .day, value: 1, to: now)!, plain) }
+        for (i, d) in ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].enumerated() where has(d) {
+            for k in 0...7 { let x = at(cal.date(byAdding: .day, value: k, to: now)!, plain); if cal.component(.weekday, from: x) == i + 1, x > now { return x } }
+        }
+        return hours.compactMap { cal.nextDate(after: now, matching: DateComponents(hour: $0, minute: minute, second: 0), matchingPolicy: .nextTime) }.min()
+    }
+
     /// Removes the time and "remind me to" from a title: "call mum tomorrow at 5 pm" -> "call mum"
     static func strip(_ title: String) -> String {
         var t = title

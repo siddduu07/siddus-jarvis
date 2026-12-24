@@ -22,7 +22,7 @@ enum Control {
         if m("(?:remind me|(?:set|add|create|make)(?: me)? (?:a |an |new |a new )?(?:reminder|task|to-?do)\\b).*|(?:add|put) .+ (?:to|on|in) (?:my |the )?(?:reminders?|tasks?|to-?dos?|shopping)(?: list)?") != nil { return Step(action: .reminder, text: c) }
         if let t = m("(?:mark|tick off|check off|complete|finish) (?:the |my )?(?:task |reminder )?(.+?)(?: as (?:done|complete|completed|finished))?") { return Step(action: .complete_reminder, target: t) }
         if m("(?:what are|what're|read|show|list|tell me|what's on)(?: me)? (?:my |the )?(?:tasks?|to-?dos?|reminders?)(?: list)?(?: for today| today)?|what do i have to do(?: today)?") != nil { return Step(action: .list_reminders) }
-        if m("(?:what|which|show|list|read|do i have)(?: me| are)?(?: my| any)? (?:alarms?|timers?)(?: (?:do i have|are set|set))?") != nil { return Step(action: .list_alarms) }
+        if m("(?:what|which|show|list|read|open|see|view|check|where are|where is|where's|do i have|let me see)(?: me| are)?(?: all)?(?: my| any| the| an?)? (?:alarms?|timers?)(?: (?:do i have|are set|set|list|are there))?|(?:is|are) (?:my |the |any |there any )?(?:alarms?|timers?) (?:set|on)") != nil { return Step(action: .list_alarms) }
         if m("(?:cancel|delete|remove|turn off|clear|stop) (?:all |my |the |all my |all the )?(?:.*\\b)?(?:alarms?|timers?)\\b.*") != nil { return Step(action: .cancel_alarm) }
         if m("(?:(?:set|add|create|make|start)(?: me)? )?(?:an |a |my |the )?(?:new |daily )?alarm\\b.*|wake me(?: up)?\\b.*|set .+ alarm(?: .*)?") != nil { return Step(action: .alarm) }
         // Control panel

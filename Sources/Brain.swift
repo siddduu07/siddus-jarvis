@@ -203,6 +203,18 @@ final class Brain {
     /// Each reply starts fresh. In one long conversation the small model kept repeating its earlier answers.
     /// The last exchange is only passed on when the new words lean on it, like "why?" or "tell me more".
     func chat(_ text: String) async -> String {
+        // Never let small talk stand in for the real thing: it used to say an alarm was set when none was.
+        if text.range(of: #"(?i)\b(?:alarms?|timers?|reminders?)\b"#, options: .regularExpression) != nil, text.range(of: #"(?i)\b(?:story|poem|joke|history|invented|why|word)\b"#, options: .regularExpression) == nil {
+            return "I haven't set anything new. To set one, say, for example: set an alarm for 7 AM."
+        }
+        let r = await talk(text)
+        return Self.claims(r) ? "I haven't done anything yet, because I didn't quite catch what to do. Could you say it another way?" : r
+    }
+    /// "I've set...", "I'll wake you...": only real actions may say that.
+    static func claims(_ reply: String) -> Bool {
+        reply.replacingOccurrences(of: "\u{2019}", with: "'").range(of: #"(?i)\bI(?:'ve| have|'ll| will)(?: now| just| already| gladly)? (?:set|scheduled?|add(?:ed)? (?:it|that|this|the)|turned? (?:on|off|up|down)|sent|opened|closed|cancel(?:l?ed)?|deleted?|booked?|saved?|wake you|remind you)\b|\b(?:alarm|timer|reminder)s? (?:(?:is|are|has been|have been) )?(?:now )?set\b"#, options: .regularExpression) != nil
+    }
+    private func talk(_ text: String) async -> String {
         let long = text.range(of: #"(?i)\b(recipe|poem|story|song|essay|rap|speech|steps?|in detail|cook|homework)\b"#, options: .regularExpression) != nil
         let leans = text.split(separator: " ").count <= 3 && text.range(of: #"(?i)^\W*(why|how|really|and|more|go on|continue|what|who|when|where|yes|no|ok)\b"#, options: .regularExpression) != nil
             || text.range(of: #"(?i)\b(it|that|this|those|these|they|them|he|she|him|her|another|again|more|else|instead)\b"#, options: .regularExpression) != nil
@@ -304,6 +316,7 @@ final class Brain {
             let name = String(c[r.upperBound...])
             if Actions.findApp(name) != nil { return Step(action: .open_app, target: name) }
         }
+        if Alarms.wish(command) { return Step(action: .alarm) }
         if let s = Control.parse(command) { return s }
         if let r = c.range(of: "^(?:please )?(?:search|look|find)(?: for)? (?=.*\\b(?:files?|folder|document)$)", options: .regularExpression) { return Step(action: .find_file, target: String(c[r.upperBound...])) }
         // The words searched for are kept exactly as said.
